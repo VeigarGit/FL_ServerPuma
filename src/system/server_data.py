@@ -112,7 +112,10 @@ class ServerDataMixin:
     def load_test_data(self, dataset, client_idx=0, batch_size=32):
         try:
             test_data = read_client_data(
-                dataset, client_idx if client_idx is not None else 0, is_train=False
+                dataset,
+                client_idx if client_idx is not None else 0,
+                is_train=False,
+                dataset_dir=getattr(self.args, "dataset_dir", None),
             )
 
             if getattr(self.args, "model", "cnn") == "d1":

@@ -40,6 +40,9 @@ class ClientHistory:
     ota_encounter_epochs: list[int] = field(default_factory=list)
     ota_mean_distances: list[float] = field(default_factory=list)
     ota_is_aggregator: list[int] = field(default_factory=list)
+    final_global_acc: float | None = None
+    final_global_loss: float | None = None
+    test_samples: int = 0
 
     def save(self, args: argparse.Namespace) -> None:
         """Persiste todas as séries históricas do cliente no arquivo HDF5."""
@@ -59,6 +62,9 @@ class ClientHistory:
             rs_ota_encounter_epochs=self.ota_encounter_epochs,
             rs_ota_mean_distances=self.ota_mean_distances,
             rs_ota_is_aggregator=self.ota_is_aggregator,
+            final_global_acc=self.final_global_acc,
+            final_global_loss=self.final_global_loss,
+            test_samples=self.test_samples,
         )
 
 
@@ -329,6 +335,9 @@ def save_results(
     rs_ota_encounter_epochs=None,
     rs_ota_mean_distances=None,
     rs_ota_is_aggregator=None,
+    final_global_acc=None,
+    final_global_loss=None,
+    test_samples=0,
 ):
     """Salva o histórico de métricas e encontros do cliente em formato HDF5 (.h5)."""
     b = "FedALA" if argalgo == 0 else "FedAVG"
@@ -387,6 +396,12 @@ def save_results(
             hf.create_dataset("rs_ota_mean_distances", data=rs_ota_mean_distances)
         if rs_ota_is_aggregator is not None and len(rs_ota_is_aggregator) > 0:
             hf.create_dataset("rs_ota_is_aggregator", data=rs_ota_is_aggregator)
+        if final_global_acc is not None:
+            hf.create_dataset("rs_final_global_acc", data=[float(final_global_acc)])
+        if final_global_loss is not None:
+            hf.create_dataset("rs_final_global_loss", data=[float(final_global_loss)])
+        if test_samples and int(test_samples) > 0:
+            hf.attrs["test_samples"] = int(test_samples)
         hf.attrs["paca_used"] = paca_val
         hf.attrs["execution_id"] = getattr(args, "execution_id", "")
         hf.attrs["seed"] = getattr(args, "seed", 42)

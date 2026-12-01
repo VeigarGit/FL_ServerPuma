@@ -404,12 +404,56 @@ class FederatedLearningServer(PumaEngineMixin, ServerAlignmentMixin, ServerDataM
         
         if client_ids is None:
             client_ids = range(len(model_list))
+        client_ids = list(client_ids)
         total_weight = sum(client_weights)
         normalized_weights = [w / total_weight for w in client_weights]
+
+        active_cids = (
+            [cid for cid, info in self.clients_info.items() if info.get("active", True)]
+            if hasattr(self, "clients_info")
+            else []
+        )
+        if not active_cids:
+            active_cids = client_ids
+        total_active = len(active_cids)
+
+        use_layer_quorum = bool(
+            getattr(getattr(self, "args", None), "adaptive_paca", False)
+            and getattr(self, "total_encoder_layers", 0) > 0
+            and total_active >= 4
+            and hasattr(self, "clients_info")
+        )
+        if use_layer_quorum:
+            from peft_common.pld import extract_layer_idx
+
+            total_layers = int(self.total_encoder_layers)
+            min_paca_quorum = math.ceil(0.5 * total_active)
+            min_update_quorum = max(2, math.ceil(0.35 * total_active))
+            layer_paca_coverage = {}
+            for l_idx in range(total_layers):
+                cov = 0
+                for cid in active_cids:
+                    paca_c = int(
+                        self.clients_info.get(cid, {}).get("current_paca", total_layers)
+                        or total_layers
+                    )
+                    if l_idx >= total_layers - paca_c:
+                        cov += 1
+                layer_paca_coverage[l_idx] = cov
+            skipped_layers = set()
         
         for key in global_model.keys():
+            l_idx = extract_layer_idx(key) if use_layer_quorum else None
+            if (
+                l_idx is not None
+                and layer_paca_coverage.get(l_idx, len(model_list)) < min_paca_quorum
+            ):
+                skipped_layers.add(l_idx)
+                continue
+
             weighted_sum = None
             total_weight_for_key = 0.0
+            contributors_for_key = 0
             global_val = global_model[key]
             
             for idx, model_state in enumerate(model_list):
@@ -439,10 +483,20 @@ class FederatedLearningServer(PumaEngineMixin, ServerAlignmentMixin, ServerDataM
                         
                         weighted_sum += aligned_val.to(weighted_sum.dtype) * weight
                         total_weight_for_key += weight
+                        contributors_for_key += 1
             
+            if l_idx is not None and contributors_for_key < min_update_quorum:
+                skipped_layers.add(l_idx)
+                continue
+
             if weighted_sum is not None and total_weight_for_key > 0:
                 agg_state[key] = (weighted_sum / total_weight_for_key).to(out_dtype)
         
+        if use_layer_quorum and skipped_layers:
+            logger.info(
+                f"Quórum de agregação PaCA: preservando camadas {sorted(skipped_layers)} sem quórum "
+                f"(cobertura < {min_paca_quorum}/{total_active} ou updates < {min_update_quorum})"
+            )
         return agg_state
 
     def _deactivate_client(self, client_id, conn, *, shutdown: bool = True) -> None:
@@ -498,8 +552,9 @@ class FederatedLearningServer(PumaEngineMixin, ServerAlignmentMixin, ServerDataM
         # Meta de latência adaptativa do cluster: média dos clientes + 15% de tolerância
         # Utilizada pelo PaCA e Rank adaptativos para identificar stragglers relativos
         self.target_latency = mean_time * 1.15
-        
+
         if self.args.timeout is not None:
+            self.target_latency = min(self.target_latency, self.args.timeout * 0.90)
             return
 
         # Pisos físicos realistas por tipo de modelo para evitar colapso de timeout
@@ -794,19 +849,18 @@ class FederatedLearningServer(PumaEngineMixin, ServerAlignmentMixin, ServerDataM
         finally:
             self.clients_info[client_id]['socket_lock'].release()
 
-    def collect_fixed_round(self, round_id, model_version, inbox, senders):
-        quant_times = {}
-        frames = {}
-        reuse_result = (
+    def _fixed_round_reuses_result(self, round_id: int) -> bool:
+        return (
             round_id > 1
             and not self.args.adaptive_paca
             and not self.args.adaptive_rank
             and not (self.args.model == "cnn" and self.prune == 1)
-            and not (
-                getattr(self.args, 'pld', False)
-                and (self.args.adaptive_paca or self.args.adaptive_rank)
-            )
         )
+
+    def collect_fixed_round(self, round_id, model_version, inbox, senders):
+        quant_times = {}
+        frames = {}
+        reuse_result = self._fixed_round_reuses_result(round_id)
         for client_id in senders:
             if reuse_result:
                 model, paca, rank, size_before, quant_time = None, self.args.paca, self.args.rank, 0.0, 0.0
@@ -856,6 +910,8 @@ class FederatedLearningServer(PumaEngineMixin, ServerAlignmentMixin, ServerDataM
             except (ValueError, TypeError, KeyError, RuntimeError):
                 logger.warning("Round %s: invalid weights from client %s", round_id, client_id)
                 continue
+            if client_id in self.clients_info:
+                self.clients_info[client_id]["consecutive_timeouts"] = 0
             logger.info("Round %s: accepted client %s t=%.6f", round_id, client_id, received)
 
         missing = expected - updates.keys()
@@ -864,6 +920,25 @@ class FederatedLearningServer(PumaEngineMixin, ServerAlignmentMixin, ServerDataM
                 "Round %s: cutoff t=%.6f deadline=%.6f pending=%s",
                 round_id, time.monotonic(), deadline, sorted(missing),
             )
+            for client_id in missing:
+                info = self.clients_info.get(client_id)
+                if info is not None:
+                    cur_paca = info.get("current_paca")
+                    if isinstance(cur_paca, int) and cur_paca > 1:
+                        prev_cap = info.get("max_safe_paca")
+                        new_cap = cur_paca - 1
+                        info["max_safe_paca"] = new_cap if prev_cap is None else min(prev_cap, new_cap)
+                    consec = int(info.get("consecutive_timeouts", 0) or 0) + 1
+                    info["consecutive_timeouts"] = consec
+                    timeout_penalty = self.args.timeout * (1.15 + 0.20 * (consec - 1))
+                    prev_t = (info.get("training_time") or 0.0) + (
+                        info.get("client_eval_time") or 0.0
+                    )
+                    if prev_t < timeout_penalty:
+                        info["training_time"] = timeout_penalty
+                        info["client_eval_time"] = 0.0
+                        info["comm_time"] = 0.0
+                        info["server_processing_time"] = 0.0
             cancel = prepare_frame(round_message("cancel", round_id))
             for client_id in missing:
                 senders[client_id].send(cancel)
@@ -890,16 +965,48 @@ class FederatedLearningServer(PumaEngineMixin, ServerAlignmentMixin, ServerDataM
         return self.global_state.copy()
 
     def publish_round_model(self, round_id, model_version, updates, inbox, senders):
-        state = self.round_model_state()
-        if self.args.model == "cnn":
-            state = {key: tensor.cpu() for key, tensor in state.items()}
-        frame = prepare_frame(round_message(
-            "result", round_id, version=model_version, model=state, accepted=sorted(updates),
-        ))
-        for sender in senders.values():
-            sender.send(frame)
-        result_size = len(frame) * len(senders)
-        self.record_model_sent(result_size / (1024 * 1024), result_size)
+        self._last_round_evals = {}
+        accepted_set = set(updates)
+        needs_result_model = (round_id == self.args.rounds) or self._fixed_round_reuses_result(round_id + 1)
+        if not needs_result_model:
+            frame = prepare_frame(round_message(
+                "result", round_id, version=model_version, model=None, accepted=sorted(updates),
+            ))
+            for sender in senders.values():
+                sender.send(frame)
+            self.record_model_sent(0.0, len(frame) * len(senders))
+        else:
+            state = {key: tensor.cpu() for key, tensor in self.round_model_state().items()}
+            size_before = (len(pickle.dumps(state)) + 4) / (1024 * 1024)
+            if self.args.delta_coding:
+                use_pld = bool(getattr(self.args, "pld", False))
+                for client_id, sender in senders.items():
+                    previous = self.previous_sent_state.get(client_id)
+                    if previous is not None:
+                        encoded_state, reference = lhdq_encode(
+                            state, previous, return_reference=True
+                        )
+                    else:
+                        encoded_state = state
+                        reference = {key: tensor.clone() for key, tensor in state.items()}
+                    self.previous_sent_state[client_id] = (
+                        {**(previous or {}), **reference} if use_pld else reference
+                    )
+                    frame = prepare_frame(round_message(
+                        "result", round_id, version=model_version,
+                        model=encoded_state, accepted=sorted(updates),
+                    ))
+                    sender.send(frame)
+                    self.record_model_sent(size_before, len(frame))
+            else:
+                encoded_state = quantization(state)
+                frame = prepare_frame(round_message(
+                    "result", round_id, version=model_version,
+                    model=encoded_state, accepted=sorted(updates),
+                ))
+                for sender in senders.values():
+                    sender.send(frame)
+                self.record_model_sent(size_before * len(senders), len(frame) * len(senders))
 
         pending = set(senders)
         deadline = time.monotonic() + CONTROL_TIMEOUT
@@ -910,6 +1017,25 @@ class FederatedLearningServer(PumaEngineMixin, ServerAlignmentMixin, ServerDataM
             received, client_id, message, _ = incoming
             if is_round_message(message, "applied") and message["round"] == round_id and message.get("version") == model_version:
                 pending.discard(client_id)
+                eval_acc = message.get("eval_acc")
+                eval_loss = message.get("eval_loss")
+                eval_samples = message.get("eval_samples")
+                if (
+                    type(eval_acc) in (int, float)
+                    and math.isfinite(eval_acc)
+                    and type(eval_loss) in (int, float)
+                    and math.isfinite(eval_loss)
+                    and type(eval_samples) is int
+                    and eval_samples > 0
+                ):
+                    self._last_round_evals[client_id] = (
+                        float(eval_acc),
+                        float(eval_loss),
+                        int(eval_samples),
+                    )
+                    if client_id not in accepted_set and client_id in self.clients_info:
+                        self.clients_info[client_id]["acc_history"].append(float(eval_acc))
+                        self.clients_info[client_id]["last_loss"] = float(eval_loss)
                 logger.info("Round %s: client %s applied v%s t=%.6f", round_id, client_id, model_version, received)
             elif is_round_message(message, "update"):
                 logger.warning(
@@ -1139,19 +1265,40 @@ class FederatedLearningServer(PumaEngineMixin, ServerAlignmentMixin, ServerDataM
                         self.publish_round_model(round_id, model_version, contributing_ids, inbox, senders)
 
                     if self.args.model in ['slm', 'lfm', 'd1']:
-                        # Avaliação Federada Canônica: Média ponderada reportada pelos clientes
-                        if client_accuracies and safe_client_weights and len(client_accuracies) == len(safe_client_weights):
-                            tot_weight = sum(safe_client_weights)
-                            final_accuracy = sum(w * a for w, a in zip(safe_client_weights, client_accuracies)) / tot_weight if tot_weight > 0 else 0.0
-                            final_loss = sum(w * l for w, l in zip(safe_client_weights, client_losses)) / tot_weight if tot_weight > 0 else 0.0
-                        elif client_accuracies:
-                            final_accuracy = sum(client_accuracies) / len(client_accuracies)
-                            final_loss = sum(client_losses) / len(client_losses) if client_losses else 0.0
+                        # Avaliação Federada Justa: média ponderada por eval_samples sobre TODOS os clientes
+                        all_evals = getattr(self, "_last_round_evals", None) if inbox is not None else None
+                        if all_evals:
+                            tot_eval_samples = sum(n for _, _, n in all_evals.values())
+                            final_accuracy = (
+                                sum(acc * n for acc, _, n in all_evals.values()) / tot_eval_samples
+                                if tot_eval_samples > 0
+                                else 0.0
+                            )
+                            final_loss = (
+                                sum(loss_v * n for _, loss_v, n in all_evals.values()) / tot_eval_samples
+                                if tot_eval_samples > 0
+                                else 0.0
+                            )
+                            self.rs_test_acc.append(final_accuracy)
+                            self.rs_test_loss.append(final_loss)
+                            logger.info(
+                                f"Round {round_num + 1}: Unbiased Federated Weighted Test Acc "
+                                f"(all {len(all_evals)}/{len(senders)} clients): {final_accuracy:.2f}% | Loss: {final_loss:.4f}"
+                            )
                         else:
-                            final_accuracy, final_loss = 0.0, 0.0
-                        self.rs_test_acc.append(final_accuracy)
-                        self.rs_test_loss.append(final_loss)
-                        logger.info(f"Round {round_num + 1}: Federated Weighted Test Acc (from clients): {final_accuracy:.2f}% | Loss: {final_loss:.4f}")
+                            # Avaliação Federada Canônica: Média ponderada reportada pelos clientes
+                            if client_accuracies and safe_client_weights and len(client_accuracies) == len(safe_client_weights):
+                                tot_weight = sum(safe_client_weights)
+                                final_accuracy = sum(w * a for w, a in zip(safe_client_weights, client_accuracies)) / tot_weight if tot_weight > 0 else 0.0
+                                final_loss = sum(w * l for w, l in zip(safe_client_weights, client_losses)) / tot_weight if tot_weight > 0 else 0.0
+                            elif client_accuracies:
+                                final_accuracy = sum(client_accuracies) / len(client_accuracies)
+                                final_loss = sum(client_losses) / len(client_losses) if client_losses else 0.0
+                            else:
+                                final_accuracy, final_loss = 0.0, 0.0
+                            self.rs_test_acc.append(final_accuracy)
+                            self.rs_test_loss.append(final_loss)
+                            logger.info(f"Round {round_num + 1}: Federated Weighted Test Acc (from clients): {final_accuracy:.2f}% | Loss: {final_loss:.4f}")
                     elif self.test_loader is not None or self.client_idx:
                         try:
                             total_correct_weight = 0.0
@@ -1189,7 +1336,14 @@ class FederatedLearningServer(PumaEngineMixin, ServerAlignmentMixin, ServerDataM
                         logger.info(f"Round {round_num + 1}: Model aggregated (no test data)")
                     
                     # Acurácia auxiliar (média simples dos clientes) — usada pelo PaCA/Rank adaptativo
-                    if client_accuracies:
+                    all_evals = getattr(self, "_last_round_evals", None) if inbox is not None else None
+                    if self.args.model in ['slm', 'lfm', 'd1'] and all_evals:
+                        aux_simple_avg = sum(acc for acc, _, _ in all_evals.values()) / len(all_evals)
+                        self.rs_aux_simple_avg_acc.append(aux_simple_avg)
+                        logger.info(
+                            f"Round {round_num + 1}: Aux Simple Avg Acc (all {len(all_evals)} clients): {aux_simple_avg:.2f}%"
+                        )
+                    elif client_accuracies:
                         aux_simple_avg = sum(client_accuracies) / len(client_accuracies)
                         self.rs_aux_simple_avg_acc.append(aux_simple_avg)
                         logger.info(f"Round {round_num + 1}: Aux Simple Avg Acc (from clients): {aux_simple_avg:.2f}%")
@@ -1230,13 +1384,35 @@ class FederatedLearningServer(PumaEngineMixin, ServerAlignmentMixin, ServerDataM
                 elif inbox is not None:
                     logger.warning("Round %s: no valid updates, retaining v%s", round_id, model_version)
                     self.aggregated_clients.append(0)
-                    self.rs_test_acc.append(self.rs_test_acc[-1] if self.rs_test_acc else float("nan"))
-                    self.rs_test_loss.append(self.rs_test_loss[-1] if self.rs_test_loss else float("nan"))
-                    self.rs_aux_simple_avg_acc.append(0.0)
+                    self.publish_round_model(round_id, model_version, contributing_ids, inbox, senders)
+                    all_evals = getattr(self, "_last_round_evals", None)
+                    if self.args.model in ['slm', 'lfm', 'd1'] and all_evals:
+                        tot_eval_samples = sum(n for _, _, n in all_evals.values())
+                        final_accuracy = (
+                            sum(acc * n for acc, _, n in all_evals.values()) / tot_eval_samples
+                            if tot_eval_samples > 0
+                            else float("nan")
+                        )
+                        final_loss = (
+                            sum(loss_v * n for _, loss_v, n in all_evals.values()) / tot_eval_samples
+                            if tot_eval_samples > 0
+                            else float("nan")
+                        )
+                        aux_simple_avg = sum(acc for acc, _, _ in all_evals.values()) / len(all_evals)
+                        self.rs_test_acc.append(final_accuracy)
+                        self.rs_test_loss.append(final_loss)
+                        self.rs_aux_simple_avg_acc.append(aux_simple_avg)
+                        logger.info(
+                            f"Round {round_num + 1}: Unbiased Federated Weighted Test Acc "
+                            f"(0 updates, {len(all_evals)}/{len(senders)} evals): {final_accuracy:.2f}%"
+                        )
+                    else:
+                        self.rs_test_acc.append(self.rs_test_acc[-1] if self.rs_test_acc else float("nan"))
+                        self.rs_test_loss.append(self.rs_test_loss[-1] if self.rs_test_loss else float("nan"))
+                        self.rs_aux_simple_avg_acc.append(0.0)
                     size, params = get_trainable_size_and_params(self.global_model)
                     self.model_size_per_round.append(size)
                     self.trainable_params_per_round.append(params)
-                    self.publish_round_model(round_id, model_version, contributing_ids, inbox, senders)
                 else:
                     logger.warning("Round %s: nenhuma atualização recebida.", round_id)
                     self._cleanup_pending_round_threads(
@@ -1352,6 +1528,13 @@ def parse_args():
     parser.add_argument('--rounds', type=int, default=5)
     parser.add_argument('--timeout', type=float, help='Prazo fixo de coleta por rodada, em segundos')
     parser.add_argument('--dataset', type=str, default='Cifar10')
+    parser.add_argument(
+        '--dataset-dir',
+        type=Path,
+        default=None,
+        help='Diretório com config.json, train/ e test/; mantém o nome lógico do dataset',
+    )
+    parser.add_argument('--seed', type=int, default=42, help='Semente aleatória do servidor')
     parser.add_argument('--test-client-idx', type=int, default=0)
     parser.add_argument('--in-features', type=int, default=3)
     parser.add_argument('--num-classes', type=int, default=100)
@@ -1429,7 +1612,15 @@ def parse_args():
     return args
 
 def main():
+    import random
+    import numpy as np
+
     args = parse_args()
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(args.seed)
     
     # Configuração inteligente de device: MPS > CUDA > CPU
     if args.device == "mps":

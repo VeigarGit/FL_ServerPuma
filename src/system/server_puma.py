@@ -103,8 +103,10 @@ class PumaEngineMixin:
         window = 5
         current_round = len(self.rs_aux_simple_avg_acc)
         eval_history = acc_history if len(acc_history) >= window else self.rs_aux_simple_avg_acc
+        total_rounds = getattr(self.args, "rounds", 50) or 50
+        plateau_start = min(12, max(5, int(round(0.25 * total_rounds))))
 
-        if current_round >= 12 and len(eval_history) >= window:
+        if current_round >= plateau_start and len(eval_history) >= window:
             recent_accs = eval_history[-window:]
             mean_acc = sum(recent_accs) / window
             std_acc = (sum((x - mean_acc) ** 2 for x in recent_accs) / window) ** 0.5
@@ -217,7 +219,11 @@ class PumaEngineMixin:
         ideal_paca = max(paca_min, min(max_paca, ideal_paca))
 
         # ── 3. COOLDOWN & SUAVIZAÇÃO DE TRANSIÇÃO ─────────────────────────
-        in_cooldown = (current_round - last_reduction_round) < cooldown_rounds
+        consec_timeouts = int(client_info.get("consecutive_timeouts", 0) or 0)
+        in_cooldown = (consec_timeouts == 0) and (
+            (current_round - last_reduction_round) < cooldown_rounds
+        )
+        max_drop_step = 4 if consec_timeouts > 0 else 2
 
         if ideal_paca < current_paca:
             if in_cooldown:
@@ -226,7 +232,7 @@ class PumaEngineMixin:
                     f"última redução: {last_reduction_round}). Mantendo {current_paca}"
                 )
                 return current_paca
-            ideal_paca = max(current_paca - 2, ideal_paca)
+            ideal_paca = max(current_paca - max_drop_step, ideal_paca)
             client_info["paca_before_change"] = current_paca
             client_info["paca_acc_at_reduction"] = acc_history[-1] if acc_history else 0.0
             client_info["last_paca_reduction_round"] = current_round
@@ -234,6 +240,14 @@ class PumaEngineMixin:
                 f"PaCA γ-driven {client_id}: {current_paca} → {ideal_paca} (γ={gamma:.3f})"
             )
         elif ideal_paca > current_paca:
+            eta_val = float(client_info.get("eta", 1.0) or 1.0)
+            if consec_timeouts > 0 or eta_val < 1.0:
+                return current_paca
+            safe_cap = client_info.get("max_safe_paca")
+            if safe_cap is not None:
+                ideal_paca = min(ideal_paca, int(safe_cap))
+                if ideal_paca <= current_paca:
+                    return current_paca
             ideal_paca = min(current_paca + 2, ideal_paca)
             client_info["paca_before_change"] = None
             client_info["paca_acc_at_reduction"] = None

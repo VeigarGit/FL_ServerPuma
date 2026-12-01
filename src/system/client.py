@@ -495,6 +495,9 @@ def run_centralized_client(
         result_state = None
         fedala_weights = None
         preserve_fedala = args.model == "clip" and args.ala == 0
+        last_global_snapshot: dict = {}
+        history.test_samples = len(test_loader.dataset)
+        final_model_loaded = False
 
         for round_num in range(args.rounds):
             round_id = round_num + 1
@@ -557,11 +560,19 @@ def run_centralized_client(
                     args.delta_coding,
                     keep_missing=bool(getattr(args, "pld", False)),
                 )
+            if args.model in ("clip", "slm", "lfm", "d1") and isinstance(global_state, dict):
+                for key, tensor in global_state.items():
+                    last_global_snapshot[key] = (
+                        tensor.detach().cpu().clone() if isinstance(tensor, torch.Tensor) else tensor
+                    )
+                global_state = {**last_global_snapshot, **global_state}
             evaluation_loader = (
                 CheckedBatches(test_loader, checkpoint) if checkpoint else test_loader
             )
             candidate = None
             local_weights = None
+            pre_eval_acc: float | None = None
+            pre_eval_loss: float | None = None
             try:
                 eval_state = global_state
                 if control is not None and args.model == "cnn" and round_id >= 2 and prune == 1:
@@ -572,6 +583,8 @@ def run_centralized_client(
                     fixed_timeout=control is not None, local_weights=fedala_weights,
                     run_config=run_config,
                 )
+                pre_eval_acc = float(test_accuracy)
+                pre_eval_loss = float(test_loss)
                 logger.info(
                     f"Client {args.client_idx}: Global Model Test Accuracy: {test_accuracy:.2f}% | "
                     f"Test Loss: {test_loss:.4f}"
@@ -701,12 +714,54 @@ def run_centralized_client(
                     fedala_weights = local_weights
                     if args.delta_coding:
                         previous_sent_state = candidate
-                result_state = result["model"]
-                _load_server_model(model, result_state, args.model, args.qlora)
+                raw_result_state = result["model"]
+                if raw_result_state is not None:
+                    result_state, previous_recv_state, _ = _decode_server_payload(
+                        raw_result_state,
+                        previous_recv_state,
+                        args.delta_coding,
+                        keep_missing=bool(getattr(args, "pld", False)),
+                    )
+                    _load_server_model(model, result_state, args.model, args.qlora)
+                    if args.model in ("clip", "slm", "lfm", "d1") and isinstance(result_state, dict):
+                        for key, tensor in result_state.items():
+                            last_global_snapshot[key] = (
+                                tensor.detach().cpu().clone()
+                                if isinstance(tensor, torch.Tensor)
+                                else tensor
+                            )
+                    if round_id == args.rounds:
+                        final_model_loaded = True
+                else:
+                    result_state = None
                 model_version = version
                 logger.info("Round %s: client %s loaded v%s t=%.6f",
                             round_id, args.client_idx, model_version, time.monotonic())
-                send_data(s, round_message("applied", round_id, version=model_version))
+                send_data(
+                    s,
+                    round_message(
+                        "applied",
+                        round_id,
+                        version=model_version,
+                        eval_acc=pre_eval_acc,
+                        eval_loss=pre_eval_loss,
+                        eval_samples=len(test_loader.dataset),
+                    ),
+                )
+
+    if final_model_loaded and args.model in ("slm", "lfm", "d1"):
+        final_acc, final_loss = _evaluate_client_model(
+            model, test_loader, args.model, run_config=run_config
+        )
+        history.final_global_acc = float(final_acc)
+        history.final_global_loss = float(final_loss)
+        logger.info(
+            "Client %s: Final Global Model (v%s) Test Accuracy: %.2f%% | Loss: %.4f",
+            args.client_idx,
+            model_version,
+            final_acc,
+            final_loss,
+        )
 
     history.save(args)
     logger.info("\nTraining completed!")
