@@ -200,8 +200,25 @@ def _resolve_lora_targets(targets: str | list[str] | None) -> str | list[str]:
     return rf".*language_model.*\.({joined})"
 
 
+def _parse_d1_record(sample: Any) -> dict[str, Any] | None:
+    """Decodifica amostra JSON __d1_record__ (opções por amostra) ou retorna None."""
+    if (
+        not isinstance(sample, str)
+        or not sample.startswith("{")
+        or '"__d1_record__"' not in sample
+    ):
+        return None
+    try:
+        parsed = json.loads(sample)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(parsed, dict) and parsed.get("__d1_record__") is True:
+        return parsed
+    return None
+
+
 class D1DecisionDataset(Dataset):
-    """Dataset que pré-tokeniza texto ou imagem no formato de answer slots do d1-2B."""
+    """Dataset que pré-tokeniza texto, imagem ou __d1_record__ em answer slots do d1-2B."""
 
     def __init__(
         self,
@@ -234,53 +251,89 @@ class D1DecisionDataset(Dataset):
         suffix, slot_offsets = d1_prompt.suffix_layout(tokenizer, choice, lead, "desc")
         slot_offset = slot_offsets[0]
         suf_ids = tokenizer.encode(suffix, add_special_tokens=False)
+        max_options = len(criteria)
 
         for sample, label in data:
-            is_image = isinstance(sample, Image.Image)
-            if is_image:
-                if self.media_reader is None:
-                    processor = d1_runner.auto_processor(model_name, revision)
-                    self.media_reader = d1_media.Reader(processor, max_pixels)
-                markup, parts = self.media_reader.encode([d1_media.as_media(sample)])
+            rec = _parse_d1_record(sample)
+            if rec is not None:
+                rec_options = rec.get("options")
+                if not isinstance(rec_options, dict) or not (2 <= len(rec_options) <= max_options):
+                    got = len(rec_options) if isinstance(rec_options, dict) else "invalid"
+                    raise ValueError(
+                        f"Registro __d1_record__ com número de opções inválido ({got}); "
+                        f"esperado entre 2 e {max_options}."
+                    )
+                rec_question = str(rec.get("question", question))
+                rec_choice = d1_prompt.Choice(
+                    rec_question, {str(k): str(v) for k, v in rec_options.items()}
+                )
+                sample_suffix, sample_offsets = d1_prompt.suffix_layout(
+                    tokenizer, rec_choice, lead, "desc"
+                )
+                sample_offset = sample_offsets[0]
+                sample_suf_ids = tokenizer.encode(sample_suffix, add_special_tokens=False)
                 prefix = d1_prompt.prefix_text(
                     tokenizer,
-                    None,
+                    rec["state"],
                     bos,
                     d1_prompt.DEFAULT_STATE_STYLE,
                     d1_prompt.DEFAULT_SYSTEM,
-                    markup,
                 )
-            else:
                 parts = []
-                prefix = d1_prompt.prefix_text(
-                    tokenizer,
-                    str(sample),
-                    bos,
-                    d1_prompt.DEFAULT_STATE_STYLE,
-                    d1_prompt.DEFAULT_SYSTEM,
-                )
+                is_image = False
+            else:
+                sample_suffix = suffix
+                sample_offset = slot_offset
+                sample_suf_ids = suf_ids
+                is_image = isinstance(sample, Image.Image)
+                if is_image:
+                    if self.media_reader is None:
+                        processor = d1_runner.auto_processor(model_name, revision)
+                        self.media_reader = d1_media.Reader(processor, max_pixels)
+                    markup, parts = self.media_reader.encode([d1_media.as_media(sample)])
+                    prefix = d1_prompt.prefix_text(
+                        tokenizer,
+                        None,
+                        bos,
+                        d1_prompt.DEFAULT_STATE_STYLE,
+                        d1_prompt.DEFAULT_SYSTEM,
+                        markup,
+                    )
+                else:
+                    parts = []
+                    prefix = d1_prompt.prefix_text(
+                        tokenizer,
+                        str(sample),
+                        bos,
+                        d1_prompt.DEFAULT_STATE_STYLE,
+                        d1_prompt.DEFAULT_SYSTEM,
+                    )
 
-            ids = tokenizer.encode(prefix + suffix, add_special_tokens=False)
+            ids = tokenizer.encode(prefix + sample_suffix, add_special_tokens=False)
             if not is_image and len(ids) > max_length:
                 # Preserva o sufixo integralmente (pergunta + opções) truncando o texto do estado
-                budget = max(1, max_length - len(suf_ids))
+                budget = max(1, max_length - len(sample_suf_ids))
                 pre_ids = tokenizer.encode(prefix, add_special_tokens=False)[:budget]
-                ids = pre_ids + suf_ids
+                ids = pre_ids + sample_suf_ids
 
-            state_len = d1_attn.both_ways(attention_mode, tokenizer, ids, suffix)
+            state_len = d1_attn.both_ways(attention_mode, tokenizer, ids, sample_suffix)
             if state_len is None:
                 state_len = len(ids)
 
             media_inputs = self.media_reader.inputs(parts, ids) if parts else None
-            self.records.append(
-                {
-                    "ids": ids,
-                    "state_len": int(state_len),
-                    "slot_pos": int(len(ids) - 1 + slot_offset),
-                    "target": int(label),
-                    "media_inputs": media_inputs,
-                }
-            )
+            record_entry: dict[str, Any] = {
+                "ids": ids,
+                "state_len": int(state_len),
+                "slot_pos": int(len(ids) - 1 + sample_offset),
+                "target": int(label),
+                "media_inputs": media_inputs,
+            }
+            if rec is not None:
+                record_entry["option_count"] = len(rec_options)
+                accepted = rec.get("accepted")
+                if isinstance(accepted, list) and accepted:
+                    record_entry["accepted"] = [int(a) for a in accepted]
+            self.records.append(record_entry)
 
     def __len__(self) -> int:
         return len(self.records)
@@ -322,6 +375,18 @@ class D1Collator:
             "state_len": torch.tensor(state_lengths, dtype=torch.long),
             "targets": torch.tensor(targets, dtype=torch.long),
         }
+
+        if any("option_count" in item for item in batch):
+            collated["option_count"] = torch.tensor(
+                [int(item.get("option_count", -1)) for item in batch],
+                dtype=torch.long,
+            )
+
+        if any("accepted" in item for item in batch):
+            acc_lists = [item.get("accepted") or [int(item["target"])] for item in batch]
+            max_acc = max(len(acc) for acc in acc_lists)
+            padded_acc = [list(acc) + [-1] * (max_acc - len(acc)) for acc in acc_lists]
+            collated["accepted_indices"] = torch.tensor(padded_acc, dtype=torch.long)
 
         if self.media_reader is not None and any(media_list):
             media_batch = self.media_reader.batch(media_list, padded_ids)
@@ -378,6 +443,8 @@ class DecisionD1(nn.Module):
         slot_pos = inputs.pop("slot_pos")
         state_len = inputs.pop("state_len")
         question_mask = inputs.pop("question", None)
+        option_count = inputs.pop("option_count", None)
+        inputs.pop("accepted_indices", None)
 
         # Mantém metadados de grid na CPU conforme contrato `host_inputs` do LFM3-VL
         vision_kwargs: dict[str, Any] = {}
@@ -403,7 +470,13 @@ class DecisionD1(nn.Module):
             else self.gather_tokens.to(codes_device)
         )
         forms_t = self.forms if self.forms.device == codes_device else self.forms.to(codes_device)
-        return res.codes[:, gather_t][:, forms_t].max(dim=-1).values.float()
+        logits = res.codes[:, gather_t][:, forms_t].max(dim=-1).values.float()
+        if option_count is not None:
+            opt_cnt = option_count.to(logits.device)
+            col_idx = torch.arange(logits.size(-1), device=logits.device).unsqueeze(0)
+            invalid_mask = (opt_cnt.unsqueeze(1) >= 0) & (col_idx >= opt_cnt.unsqueeze(1))
+            logits = logits.masked_fill(invalid_mask, float("-inf"))
+        return logits
 
 
 def _get_encoder_layers(model: nn.Module):

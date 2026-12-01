@@ -348,13 +348,15 @@ done
 # ---- Auto-inferência de NUM_CLASSES por Dataset ----
 if [ "$CUSTOM_NUM_CLASSES" -eq 0 ]; then
     case "$DATASET" in
-        Banking77)    NUM_CLASSES=77 ;;
-        OxfordPets)   NUM_CLASSES=37 ;;
-        DTD)          NUM_CLASSES=47 ;;
-        FGVCAircraft) NUM_CLASSES=100 ;;
-        Flowers102)   NUM_CLASSES=102 ;;
-        Cifar100)     NUM_CLASSES=100 ;;
-        Cifar10|MNIST) NUM_CLASSES=10 ;;
+        Banking77)       NUM_CLASSES=77 ;;
+        CFColor|cfcolor) NUM_CLASSES=2 ;;
+        ChessBench)      NUM_CLASSES=128 ;;
+        OxfordPets)      NUM_CLASSES=37 ;;
+        DTD)             NUM_CLASSES=47 ;;
+        FGVCAircraft)    NUM_CLASSES=100 ;;
+        Flowers102)      NUM_CLASSES=102 ;;
+        Cifar100)        NUM_CLASSES=100 ;;
+        Cifar10|MNIST)   NUM_CLASSES=10 ;;
     esac
 fi
 

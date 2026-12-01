@@ -18,6 +18,9 @@ src/dataset/Flowers102/
 src/dataset/DTD/
 src/dataset/FGVCAircraft/
 src/dataset/Banking77/
+src/dataset/Banking77_25c/
+src/dataset/CFColor/
+src/dataset/ChessBench/
 src/system/DTD/
 src/system/Flowers102/
 src/system/OxfordPets/

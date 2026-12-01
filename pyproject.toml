@@ -46,6 +46,7 @@ dependencies = [
     "sumolib>=1.27.1",
     "qwen-vl-utils[decord]>=0.0.14",
     "bitsandbytes>=0.46",
+    "chess>=1.11.0",
 ]
 
 [tool.ruff]

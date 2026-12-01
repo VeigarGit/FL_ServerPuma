@@ -617,6 +617,146 @@ def test_evaluate_model_async_equivalence():
     print("✓ test_evaluate_model_async_equivalence aprovado!")
 
 
+def test_per_sample_decision_records_cfcolor_and_chessbench():
+    """Valida registros __d1_record__ (CFColor/ChessBench), readout, máscara e empates."""
+    import json
+    from types import SimpleNamespace
+
+    from torch.utils.data import DataLoader
+
+    from lora_d1.trainer import evaluate_d1
+
+    tokenizer = AutoTokenizer.from_pretrained(
+        MODEL_NAME, revision=MODEL_REVISION, trust_remote_code=True
+    )
+    configure_d1_tokenizer(tokenizer, MODEL_NAME, MODEL_REVISION)
+
+    cf_rec = {
+        "__d1_record__": True,
+        "state": {
+            "history": [
+                {
+                    "colors": ["#112233", "#445566", "#778899", "#aabbcc", "#ddeeff"],
+                    "rating": 5,
+                }
+            ]
+        },
+        "question": "Which five-color palette would this user rate more highly?",
+        "options": {
+            "A": '["#010203", "#111111", "#222222", "#333333", "#444444"]',
+            "B": '["#ffffff", "#eeeeee", "#dddddd", "#cccccc", "#bbbbbb"]',
+        },
+    }
+    chess_rec_small = {
+        "__d1_record__": True,
+        "state": {"fen": "8/8/8/8/8/8/4K3/4k2R w - - 0 1", "side_to_move": "white"},
+        "question": "Choose the strongest legal move.",
+        "options": {"h1h8": "h1h8 (Rh8+)", "e2d3": "e2d3 (Kd3)", "h1g1": "h1g1 (Rg1)"},
+        "accepted": [0, 2],
+    }
+    chess_rec_large = {
+        "__d1_record__": True,
+        "state": {
+            "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            "side_to_move": "white",
+        },
+        "question": "Choose the strongest legal move.",
+        "options": {f"m{i:02d}": f"move {i}" for i in range(30)},
+        "accepted": [5],
+    }
+
+    max_chess_opts = {str(i): f"move_{i}" for i in range(35)}
+    ds_cf = D1DecisionDataset([(json.dumps(cf_rec), 1)], tokenizer, {"0": "A", "1": "B"})
+    ds_chess = D1DecisionDataset(
+        [(json.dumps(chess_rec_small), 0), (json.dumps(chess_rec_large), 5)],
+        tokenizer,
+        max_chess_opts,
+    )
+    assert ds_cf[0]["option_count"] == 2
+    assert ds_chess[0]["option_count"] == 3 and ds_chess[0]["accepted"] == [0, 2]
+    assert ds_chess[1]["option_count"] == 30 and ds_chess[1]["accepted"] == [5]
+
+    batch = D1Collator(tokenizer.pad_token_id or 0)([ds_chess[0], ds_chess[1]])
+    assert batch["option_count"].tolist() == [3, 30]
+    assert batch["accepted_indices"].shape == (2, 2)
+    assert batch["accepted_indices"].tolist() == [[0, 2], [5, -1]]
+
+    # Valida que readout_ids por amostra coincide com o prefixo da tabela global do DecisionD1
+    mods = ds_chess.mods
+    d1_prompt = mods["prompt"]
+    _, forms_cf, gather_cf = d1_prompt.readout_table(
+        tokenizer, d1_prompt.Choice("q", {"0": "A", "1": "B"})
+    )
+    ids_cf_sample = d1_prompt.readout_ids(
+        tokenizer, d1_prompt.Choice("q", cf_rec["options"])
+    )
+    assert len(ids_cf_sample) == 2
+    for row_idx, expected_group in enumerate(ids_cf_sample):
+        actual = [int(gather_cf[pos]) for pos in forms_cf[row_idx]]
+        assert actual[0] == expected_group[0] and set(actual) == set(expected_group)
+
+    _, forms_ch, gather_ch = d1_prompt.readout_table(
+        tokenizer, d1_prompt.Choice("q", max_chess_opts)
+    )
+    ids_ch_sample = d1_prompt.readout_ids(
+        tokenizer, d1_prompt.Choice("q", chess_rec_large["options"])
+    )
+    assert len(ids_ch_sample) == 30
+    for row_idx, expected_group in enumerate(ids_ch_sample):
+        actual = [int(gather_ch[pos]) for pos in forms_ch[row_idx]]
+        assert actual[0] == expected_group[0] and set(actual) == set(expected_group)
+
+    # Valida máscara -inf na DecisionD1.forward, finitude de loss/grad e avaliação com empate
+    class _FakeSlots:
+        def __init__(self, codes_tensor):
+            self.codes_tensor = codes_tensor
+
+        def slot_logits(self, *args, **kwargs):
+            return SimpleNamespace(codes=self.codes_tensor)
+
+    vocab_size = int(gather_ch.max()) + 16
+    mock_codes = torch.zeros(2, vocab_size, dtype=torch.float32, requires_grad=True)
+    d1_mock = DecisionD1.__new__(DecisionD1)
+    torch.nn.Module.__init__(d1_mock)
+    d1_mock.backbone = torch.nn.Identity()
+    d1_mock.tokenizer = tokenizer
+    d1_mock.compute_dtype = torch.float32
+    d1_mock._d1_slots = _FakeSlots(mock_codes)
+    d1_mock.register_buffer("gather_tokens", torch.from_numpy(gather_ch).long(), persistent=False)
+    d1_mock.register_buffer("forms", torch.from_numpy(forms_ch).long(), persistent=False)
+
+    logits = d1_mock(dict(batch))
+    assert logits.shape == (2, 35)
+    assert torch.isfinite(logits[0, :3]).all()
+    assert torch.isinf(logits[0, 3:]).all() and (logits[0, 3:] < 0).all()
+    assert torch.isfinite(logits[1, :30]).all()
+    assert torch.isinf(logits[1, 30:]).all() and (logits[1, 30:] < 0).all()
+
+    for bw in (1.0, 0.0):
+        if mock_codes.grad is not None:
+            mock_codes.grad = None
+        out = d1_mock(dict(batch))
+        loss = decision_loss(out, batch["targets"], brier_weight=bw)
+        assert torch.isfinite(loss)
+        loss.backward()
+        assert mock_codes.grad is not None and torch.isfinite(mock_codes.grad).all()
+
+    # Empate exato: coloca maior score no índice 2 (tie aceito para target 0) na amostra 0
+    eval_codes = torch.zeros(2, vocab_size, dtype=torch.float32)
+    eval_codes[0, int(gather_ch[forms_ch[2][0]])] = 5.0
+    eval_codes[1, int(gather_ch[forms_ch[5][0]])] = 5.0
+    d1_mock._d1_slots = _FakeSlots(eval_codes)
+    loader = DataLoader(
+        [ds_chess[0], ds_chess[1]],
+        batch_size=2,
+        collate_fn=D1Collator(tokenizer.pad_token_id or 0),
+    )
+    acc, avg_loss = evaluate_d1(d1_mock, loader, torch.device("cpu"), brier_weight=1.0)
+    assert acc == 100.0 and torch.isfinite(torch.tensor(avg_loss))
+
+    print("✓ test_per_sample_decision_records_cfcolor_and_chessbench aprovado!")
+
+
 if __name__ == "__main__":
     test_text_dataset_and_collate()
     test_multimodal_dataset_and_collate()
@@ -628,4 +768,5 @@ if __name__ == "__main__":
     test_d1_config_and_release_vision_and_runtime_guards()
     test_paca_boundary_no_grad_below_and_grad_above()
     test_evaluate_model_async_equivalence()
+    test_per_sample_decision_records_cfcolor_and_chessbench()
     print("\nTODOS OS TESTES UNITÁRIOS DO DECISION-D1 FORAM APROVADOS COM SUCESSO!")

@@ -99,7 +99,13 @@ def evaluate_model(model: nn.Module, data_loader: DataLoader):
             total_loss_tensor += loss.detach().float()
             _, predicted = torch.max(output, 1)
             total += y.size(0)
-            correct_tensor += (predicted == y).sum()
+            accepted_indices = (
+                x.get("accepted_indices") if isinstance(x, (dict, Mapping)) else None
+            )
+            if accepted_indices is not None:
+                correct_tensor += (accepted_indices == predicted.unsqueeze(1)).any(dim=1).sum()
+            else:
+                correct_tensor += (predicted == y).sum()
 
     total_loss = total_loss_tensor.item()
     correct = correct_tensor.item()

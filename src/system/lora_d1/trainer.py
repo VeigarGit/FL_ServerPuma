@@ -90,7 +90,11 @@ def train_epoch_d1(
 
         with torch.no_grad():
             preds = logits.argmax(dim=-1)
-            correct_tensor += (preds == targets).sum()
+            accepted_indices = batch.get("accepted_indices")
+            if accepted_indices is not None:
+                correct_tensor += (accepted_indices == preds.unsqueeze(1)).any(dim=1).sum()
+            else:
+                correct_tensor += (preds == targets).sum()
             total_loss_tensor += loss.detach().float() * batch_size_curr
         total_samples += batch_size_curr
 
@@ -134,7 +138,11 @@ def evaluate_d1(
             loss = decision_loss(logits, targets, brier_weight=brier_weight)
 
         preds = logits.argmax(dim=-1)
-        correct_tensor += (preds == targets).sum()
+        accepted_indices = batch.get("accepted_indices")
+        if accepted_indices is not None:
+            correct_tensor += (accepted_indices == preds.unsqueeze(1)).any(dim=1).sum()
+        else:
+            correct_tensor += (preds == targets).sum()
         total_loss_tensor += loss.detach().float() * batch_size_curr
         total_samples += batch_size_curr
 
