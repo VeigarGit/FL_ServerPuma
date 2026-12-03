@@ -302,6 +302,96 @@ def test_puma_adaptive_paca_clamping_and_aggregation() -> None:
     assert torch.allclose(agg["layers.11.sora.lora_A"], torch.ones(4, 8) * 5.0)
 
 
+def test_puma_panic_reversal_and_timeout_rescue_respect_safe_cap() -> None:
+    srv = object.__new__(FederatedLearningServer)
+    srv.total_encoder_layers = 24
+    srv.args = SimpleNamespace(
+        paca=24,
+        adaptive_paca_min=2,
+        adaptive_paca_cooldown=2,
+        adaptive_rank_max=8,
+        adaptive_rank_min=4,
+        adaptive_rank_cooldown=3,
+        allow_rank_upscale=True,
+        gamma_delta=0.5,
+        plateau_phi_min=0.45,
+        plateau_decay_rate=0.025,
+        device="cpu",
+    )
+    srv.rs_aux_simple_avg_acc = [22.0] * 10
+    srv.rs_test_loss = [3.9] * 10
+    srv.rs_test_acc = [22.0] * 10
+    srv.target_latency = 281.3
+    srv.model_size_per_round = [15.0]
+    srv.client_masks = {}
+
+    # Caso 1 (C03 ChessBench): timeout consecutivo + max_safe_paca=12 + psi > 1.0 e queda > 2 pp
+    srv.clients_info = {
+        3: {
+            "training_time": 421.95,
+            "bandwidth": 10.0,
+            "dataset_size": 100,
+            "acc_history": [10.4, 4.9],
+            "comm_time": 0.1,
+            "client_eval_time": 0.0,
+            "server_processing_time": 0.0,
+            "last_loss": 5.0,
+            "current_paca": 13,
+            "max_safe_paca": 12,
+            "consecutive_timeouts": 1,
+            "paca_before_change": 15,
+            "paca_acc_at_reduction": 10.4,
+            "last_paca_reduction_round": 9,
+        }
+    }
+    rescued = srv.calculate_adaptive_paca(3)
+    assert rescued <= 12, f"Esperado resgate <= 12 sob max_safe_paca=12, obtido {rescued}"
+    assert srv.clients_info[3]["paca_before_change"] == 13
+
+    # Caso 2: sem timeout recente, max_safe_paca=12 limita reversão do PANIC REVERSAL
+    srv.clients_info[3].update(
+        {
+            "consecutive_timeouts": 0,
+            "current_paca": 10,
+            "max_safe_paca": 12,
+            "paca_before_change": 12,
+            "paca_acc_at_reduction": 18.0,
+            "acc_history": [18.0, 14.0],
+        }
+    )
+    assert srv.calculate_adaptive_paca(3) == 12
+
+    srv.clients_info[3].update(
+        {
+            "consecutive_timeouts": 0,
+            "current_paca": 12,
+            "max_safe_paca": 12,
+            "paca_before_change": 14,
+            "paca_acc_at_reduction": 18.0,
+            "acc_history": [18.0, 14.0],
+            "training_time": 260.0,
+        }
+    )
+    capped = srv.calculate_adaptive_paca(3)
+    assert capped <= 12, f"PANIC REVERSAL não deve ultrapassar max_safe_paca=12, obtido {capped}"
+
+    # Caso 3: PANIC REVERSAL Rank também é bloqueado sob consecutive_timeouts > 0
+    srv.clients_info[3].update(
+        {
+            "consecutive_timeouts": 1,
+            "current_rank": 6,
+            "rank_before_change": 8,
+            "rank_acc_at_reduction": 20.0,
+            "acc_history": [20.0, 15.0],
+            "last_rank_reduction_round": 9,
+            "training_time": 421.95,
+        }
+    )
+    rank_out = srv.calculate_adaptive_rank(3)
+    assert rank_out <= 6, f"Esperado rank <= 6 sob timeout, obtido {rank_out}"
+    assert srv.clients_info[3]["rank_before_change"] is None
+
+
 def test_lhdq_round_trip_with_pld_and_paca() -> None:
     torch.manual_seed(0)
     k0 = "layers.0.sora.lora_A"
@@ -369,6 +459,7 @@ def main() -> int:
         test_batch_pld_checkpoint_rng_determinism,
         test_slm_paca_and_pld_with_gradient_checkpointing,
         test_puma_adaptive_paca_clamping_and_aggregation,
+        test_puma_panic_reversal_and_timeout_rescue_respect_safe_cap,
         test_lhdq_round_trip_with_pld_and_paca,
         test_ala_lora_frozen_shape_sync_after_pruning,
     ]

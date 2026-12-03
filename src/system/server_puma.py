@@ -187,6 +187,9 @@ class PumaEngineMixin:
         cooldown_rounds = getattr(self.args, "adaptive_paca_cooldown", 2)
         last_reduction_round = client_info.get("last_paca_reduction_round", -999)
 
+        consec_timeouts = int(client_info.get("consecutive_timeouts", 0) or 0)
+        safe_cap = client_info.get("max_safe_paca")
+
         # ── 1. REDE DE SEGURANÇA: PANIC REVERSAL ─────────────────────────
         paca_before = client_info.get("paca_before_change")
         paca_acc_at_reduction = client_info.get("paca_acc_at_reduction")
@@ -196,30 +199,43 @@ class PumaEngineMixin:
             and acc_history
             and paca_acc_at_reduction is not None
         ):
-            recent_acc = acc_history[-1]
-            if recent_acc < paca_acc_at_reduction - 2.0:
-                reverted_paca = min(current_paca + 2, max_paca)
-                logger.warning(
-                    f"PANIC REVERSAL PaCA {client_id}: queda de "
-                    f"{paca_acc_at_reduction:.1f}% para {recent_acc:.1f}%. "
-                    f"Revertendo {current_paca} → {reverted_paca}!"
-                )
-                client_info["plateau_rounds"] = max(0, client_info.get("plateau_rounds", 0) - 3)
+            if consec_timeouts > 0:
                 client_info["paca_before_change"] = None
                 client_info["paca_acc_at_reduction"] = None
-                client_info["last_paca_reduction_round"] = current_round
-                return reverted_paca
-            elif (current_round - last_reduction_round) >= cooldown_rounds:
-                client_info["paca_before_change"] = None
-                client_info["paca_acc_at_reduction"] = None
+            else:
+                recent_acc = acc_history[-1]
+                if recent_acc < paca_acc_at_reduction - 2.0:
+                    reverted_paca = min(current_paca + 2, max_paca)
+                    if safe_cap is not None:
+                        reverted_paca = min(reverted_paca, int(safe_cap))
+                    if reverted_paca > current_paca:
+                        logger.warning(
+                            f"PANIC REVERSAL PaCA {client_id}: queda de "
+                            f"{paca_acc_at_reduction:.1f}% para {recent_acc:.1f}%. "
+                            f"Revertendo {current_paca} → {reverted_paca}!"
+                        )
+                        client_info["plateau_rounds"] = max(
+                            0, client_info.get("plateau_rounds", 0) - 3
+                        )
+                        client_info["paca_before_change"] = None
+                        client_info["paca_acc_at_reduction"] = None
+                        client_info["last_paca_reduction_round"] = current_round
+                        return reverted_paca
+                    client_info["paca_before_change"] = None
+                    client_info["paca_acc_at_reduction"] = None
+                elif (current_round - last_reduction_round) >= cooldown_rounds:
+                    client_info["paca_before_change"] = None
+                    client_info["paca_acc_at_reduction"] = None
 
         # ── 2. CÁLCULO BASE VIA ÍNDICE DE CAPACIDADE γ ─────────────────────
         gamma = self.calculate_capacity_index(client_id)
         ideal_paca = round(gamma * max_paca)
         ideal_paca = max(paca_min, min(max_paca, ideal_paca))
+        if consec_timeouts > 0 and current_paca > paca_min:
+            timeout_ceiling = int(safe_cap) if safe_cap is not None else (current_paca - 1)
+            ideal_paca = max(paca_min, min(ideal_paca, timeout_ceiling))
 
         # ── 3. COOLDOWN & SUAVIZAÇÃO DE TRANSIÇÃO ─────────────────────────
-        consec_timeouts = int(client_info.get("consecutive_timeouts", 0) or 0)
         in_cooldown = (consec_timeouts == 0) and (
             (current_round - last_reduction_round) < cooldown_rounds
         )
@@ -243,7 +259,6 @@ class PumaEngineMixin:
             eta_val = float(client_info.get("eta", 1.0) or 1.0)
             if consec_timeouts > 0 or eta_val < 1.0:
                 return current_paca
-            safe_cap = client_info.get("max_safe_paca")
             if safe_cap is not None:
                 ideal_paca = min(ideal_paca, int(safe_cap))
                 if ideal_paca <= current_paca:
@@ -271,6 +286,8 @@ class PumaEngineMixin:
         cooldown_rounds = getattr(self.args, "adaptive_rank_cooldown", 3)
         last_reduction_round = client_info.get("last_rank_reduction_round", -999)
 
+        consec_timeouts = int(client_info.get("consecutive_timeouts", 0) or 0)
+
         # ── 1. REDE DE SEGURANÇA: PANIC REVERSAL ─────────────────────────
         rank_before = client_info.get("rank_before_change")
         rank_acc_at_reduction = client_info.get("rank_acc_at_reduction")
@@ -280,22 +297,28 @@ class PumaEngineMixin:
             and acc_history
             and rank_acc_at_reduction is not None
         ):
-            recent_acc = acc_history[-1]
-            if recent_acc < rank_acc_at_reduction - 2.0:
-                reverted_rank = min(current_rank + 2, max_rank)
-                logger.warning(
-                    f"PANIC REVERSAL Rank {client_id}: queda de "
-                    f"{rank_acc_at_reduction:.1f}% para {recent_acc:.1f}%. "
-                    f"Revertendo {current_rank} → {reverted_rank}!"
-                )
-                client_info["plateau_rounds"] = max(0, client_info.get("plateau_rounds", 0) - 3)
+            if consec_timeouts > 0:
                 client_info["rank_before_change"] = None
                 client_info["rank_acc_at_reduction"] = None
-                client_info["last_rank_reduction_round"] = current_round
-                return reverted_rank
-            elif (current_round - last_reduction_round) >= cooldown_rounds:
-                client_info["rank_before_change"] = None
-                client_info["rank_acc_at_reduction"] = None
+            else:
+                recent_acc = acc_history[-1]
+                if recent_acc < rank_acc_at_reduction - 2.0:
+                    reverted_rank = min(current_rank + 2, max_rank)
+                    logger.warning(
+                        f"PANIC REVERSAL Rank {client_id}: queda de "
+                        f"{rank_acc_at_reduction:.1f}% para {recent_acc:.1f}%. "
+                        f"Revertendo {current_rank} → {reverted_rank}!"
+                    )
+                    client_info["plateau_rounds"] = max(
+                        0, client_info.get("plateau_rounds", 0) - 3
+                    )
+                    client_info["rank_before_change"] = None
+                    client_info["rank_acc_at_reduction"] = None
+                    client_info["last_rank_reduction_round"] = current_round
+                    return reverted_rank
+                elif (current_round - last_reduction_round) >= cooldown_rounds:
+                    client_info["rank_before_change"] = None
+                    client_info["rank_acc_at_reduction"] = None
 
         # ── 2. CÁLCULO BASE VIA ÍNDICE DE CAPACIDADE γ ─────────────────────
         gamma = self.calculate_capacity_index(client_id)
