@@ -5,10 +5,12 @@
 **FL_ServerPuma** is a research-focused Federated Learning simulator designed to evaluate the performance of distributed training under constrained network and hardware conditions. 
 
 The system features:
-* **Adaptive Structural Pruning:** The server dynamically calculates and applies pruning masks based on network latency bottlenecks and computational complexity (FLOPs).
-* **FedALA Support:** Integrates Adaptive Local Aggregation to handle Non-IID data distribution efficiently.
-* **Network Simulation:** Uses `docker-tc` to accurately simulate real-world conditions like bandwidth limits (e.g., 1Mbit/s) and packet loss (e.g., 10%).
-* **Modern Reproducible Infrastructure:** Powered by `uv` and Multi-stage Docker builds, ensuring hermetic, extremely fast, and deterministic executions across any hardware without dependency conflicts.
+* **Adaptive Structural Pruning:** The server dynamically calculates and applies pruning masks (OPALA/NISP/SNIP) based on network latency bottlenecks and computational complexity (FLOPs).
+* **Foundation & Multimodal Models + PEFT:** Supports `CLIP`, `SLM` (`Qwen3-VL-2B`), `LFM` (`LFM3-VL-2B`), and `d1` (`LiquidAI/d1-2B`) with `LoRA`, `SoRA` (server-side rank pruning), `QLoRA` (4-bit NF4 + DoubleQuant), `PaCA` (dynamic active layers), and **PLD** (*Progressive Layer Dropping*).
+* **PUMA-GT Plus & LHDQ Compression:** Computes per-client capacity $\gamma^c$ each round (latency, Non-IID difficulty, plateau detection, timeout rescue & layer quorum) to adapt PaCA/Rank and supports low-bitrate differential compression via `--delta-coding` (LHDQ).
+* **FedALA Support:** Integrates Adaptive Local Aggregation (`ALA` / `ALA_LoRA`) to handle Non-IID data distribution efficiently.
+* **V2V & V2I Over-the-Air FL + Network Simulation:** Uses SUMO mobility with Over-the-Air analog aggregation (`V2V-OTA` / `V2I-OTA`) or `docker-tc` to simulate bandwidth limits and packet loss.
+* **Modern Reproducible Infrastructure:** Powered by `uv` and Multi-stage Docker builds, ensuring hermetic, fast, and deterministic executions across any hardware without dependency conflicts.
 * **Multi-Execution Environments:** Run the simulation via Docker Compose, automated Tmux sessions, or isolated manual terminals.
 
 ---
@@ -141,6 +143,9 @@ chmod +x run.sh    # first time only
 
 # Example with CLIP + LoRA across multiple rounds and simulations (Flowers102)
 ./run.sh --simulations 10 --clients 25 --strategy lora --model clip --rounds 150 --dataset Flowers102 --auto-next --skip-train-eval --num-classes 102 -did 0
+
+# Example with DecisionD1 (d1-2B) + QLoRA + SoRA + PUMA-GT Plus + LHDQ + Timeout
+./run.sh --model d1 --dataset Banking77 --clients 16 --rounds 20 --strategy sora_with_schedule --qlora --adaptive-paca --sora-prune --delta-coding --timeout 365.9
 ```
 
 ### 📖 `run.sh` Arguments
@@ -168,16 +173,19 @@ chmod +x run.sh    # first time only
 |------|-------------|---------|
 | `-c`, `--clients` | Number of clients | `2` |
 | `-r`, `--rounds` | Number of rounds | `5` |
-| `-d`, `--dataset` | Dataset (`MNIST`, `Cifar10`, `Cifar100`, `OxfordPets`, `Flowers102`, etc. — any dataset with `generate_<Name>.py`) | `MNIST` |
+| `--timeout` | Fixed per-round collection deadline (seconds) | disabled |
+| `-d`, `--dataset` | Dataset (`MNIST`, `Cifar10`, `Cifar100`, `Banking77`, `CFColor`, `ChessBench`, `OxfordPets`, `Flowers102`, etc. — any dataset with `generate_<Name>.py`) | `MNIST` |
+| `--dataset-clients` | Partition count used when generating/checking dataset | `--clients` |
+| `--skip-dataset` | Skip dataset generation/validation check | disabled |
 | `--batch-size` | Batch size | `32` |
-| `--max-clients` | Maximum allowed clients | `25` |
+| `--max-clients` | Maximum allowed clients | `22` |
 | `--ala` | 0=FedALA, 1=FedAvg | `1` |
 
 **Model:**
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `-m`, `--model` | Model type (`cnn` or `clip`) | `cnn` |
+| `-m`, `--model` | Model type (`cnn`, `clip`, `slm`, `lfm`, or `d1`) | `cnn` |
 | `--strategy` | Strategy (`lora`, `sora_with_schedule`, etc.) | `lora` |
 | `--rank` | LoRA/SoRA rank | `8` |
 | `--config` | Path to YAML config file (required for CLIP) | `lora_clip/train_config.yml` |
@@ -245,6 +253,22 @@ chmod +x run.sh    # first time only
 | Flag | Description | Default |
 |------|-------------|---------|
 | `--delta-coding` | Enable LHDQ (Low Huffman-coded Delta Quantization) instead of int8 | disabled |
+
+**Progressive Layer Dropping (PLD):**
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `--pld` | Enable Progressive Layer Dropping orthogonal to PaCA | disabled |
+| `--pld-theta` | Retention threshold $\bar{\theta} \in (0, 1]$ | `0.5` |
+| `--pld-mode` | Drop granularity (`round` or `batch`) | `round` |
+| `--pld-direction` | Depth direction (`top_drop`, `bottom_drop`, `uniform`) | `top_drop` |
+| `--pld-decay` | Temporal decay constant ($\gamma_{\text{pld}} = \text{decay} / \text{rounds}$) | `5.0` |
+
+**QLoRA:**
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `--qlora` | 4-bit NF4 + DoubleQuant backbone with 16-bit LoRA/SoRA adapters (`slm`, `lfm`, or `d1`) | disabled |
 
 ### 🖥️ Quick Tmux Guide
 
@@ -489,6 +513,24 @@ After the simulation completes, performance metrics (Accuracy, Loss, Model Size 
 - **Logs & Results**: Saved in the `src/results/<experiment_name>/` directory.
 - **Model Weights**: Saved in the `src/system/saved_weights/` directory (if saving is enabled).
 - **Aggregated Data**: May also be exported to `src/system/dados_compartilhados/`.
+
+---
+
+## 🧪 Verification & Unit Tests
+
+Run static checks and dedicated PEFT/VLM unit tests from the repository root:
+
+```bash
+# Static lint and formatting checks
+uvx ruff check src/
+uvx ruff format --check src/
+
+# PaCA, PLD, LHDQ, FedALA, and PUMA timeout-rescue unit tests
+PYTHONPATH=src:src/system uv run --no-sync python src/system/peft_common/test_paca_pld.py
+
+# DecisionD1 (d1-2B) tokenization, payload isolation, PaCA, and benchmark loader tests
+PYTHONPATH=src:src/system uv run --no-sync python src/system/lora_d1/test_d1_pipeline.py
+```
 
 ---
 

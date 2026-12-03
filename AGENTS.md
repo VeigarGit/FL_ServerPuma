@@ -12,7 +12,7 @@ O **FL_ServerPuma** é um framework de pesquisa e experimentação para **Aprend
    - Camada de Agregação Local Adaptativa para CNNs (`src/system/ALA.py`) e para adaptadores PEFT/LoRA (`src/system/ALA_LoRA.py`).
 2. **Eficiência Computacional e Estrutural**:
    - **CNNs**: Poda estrutural de filtros/canais com reestruturação física de camadas via **OPALA** (`src/system/prunning.py`), **NISP** (`src/system/prunning_nisp.py`) e **SNIP** (`src/system/prunning_snip.py`).
-   - **Foundation Models (`CLIP` e `SLM` / `Qwen3-VL-2B-Instruct`)**: Fine-tuning eficiente via **LoRA**, **AdaLoRA**, **SoRA** (*Sparse Low-Rank Adaptation* com poda iterativa de rank no servidor), **QLoRA** (quantização 4-bit NF4 + DoubleQuant) e **PaCA** (*Partial Calibration* / seleção dinâmica das $k$ camadas superiores).
+   - **Foundation Models (`CLIP`, `SLM` / `Qwen3-VL-2B-Instruct`, `LFM` / `LFM3-VL-2B` e `d1` / `LiquidAI/d1-2B`)**: Fine-tuning eficiente via **LoRA**, **AdaLoRA**, **SoRA** (*Sparse Low-Rank Adaptation* com poda iterativa de rank no servidor), **QLoRA** (quantização 4-bit NF4 + DoubleQuant), **PaCA** (*Partial Calibration* / seleção dinâmica das $k$ camadas superiores) e **PLD** (*Progressive Layer Dropping*, `--pld`).
    - **PUMA-GT Plus**: Motor analítico no servidor que calcula o Índice de Capacidade $\gamma^c$ por cliente a cada rodada (combinando latência sistêmica $\eta^c$, dificuldade estatística Non-IID $\psi^c$ e decaimento por platô $\phi^c_{\text{plateau}}$) para alocar dinamicamente **PaCA** (`--adaptive-paca`) e **Rank** (`--adaptive-rank`).
 3. **Compressão de Comunicação**:
    - **Quantização Simétrica INT8** padrão (`src/utils/fl_math.py`) ou **LHDQ** (*Low Huffman-coded Delta Quantization*, ~1.67 bits/parâmetro em `src/utils/lhdq.py` via `--delta-coding`).
@@ -66,12 +66,23 @@ FL_ServerPuma/
     │   │   ├── slm_sora_utils.py   # Poda iterativa de rank para SLM (preserva ordenação ordinal de keep_idx)
     │   │   ├── trainer.py          # Loop de treino SLM (gradient accumulation, AMP bfloat16, PagedAdamW8bit)
     │   │   └── train_config.yml    # Hiperparâmetros base (batch_size=2, grad_accum=8, r=16)
+    │   ├── lora_lfm/               # Subsistema LFM (LiquidAI/LFM3-VL-2B)
+    │   │   ├── lfm_setup.py        # DecisionLFM, LFMCollator, PaCA (24 camadas)
+    │   │   ├── qlora.py            # QLoRA 4-bit NF4 para LFM3-VL-2B
+    │   │   ├── trainer.py          # Loop de treino/avaliação LFM
+    │   │   ├── test_lfm_pipeline.py # Testes unitários do pipeline LFM
+    │   │   └── train_config.yml    # Hiperparâmetros base do LFM
     │   ├── lora_d1/                # Subsistema DecisionD1 (LiquidAI/d1-2B, texto e imagem single-pass)
     │   │   ├── d1_setup.py         # DecisionD1, D1DecisionDataset, D1Collator, PaCA (24 camadas)
     │   │   ├── qlora.py            # QLoRA 4-bit NF4 preservando patchifier em bf16 + AdamW
     │   │   ├── trainer.py          # Loop de treino/avaliação d1 (CE + Brier Loss, clip_grad_norm_)
     │   │   ├── test_d1_pipeline.py # Testes unitários de tokenização, imagem e isolamento de payload
     │   │   └── train_config.yml    # Hiperparâmetros base (lr=5e-5, PaCA=24)
+    │   ├── peft_common/            # Utilitários compartilhados de PEFT, PaCA, PLD e SoRA
+    │   │   ├── pld.py              # Progressive Layer Dropping (PLD) e composição ortogonal com PaCA
+    │   │   ├── sora.py             # Núcleo compartilhado SoRA e GateSparsifier
+    │   │   ├── sora_utils.py       # Poda iterativa e agregação heterogênea SoRA
+    │   │   └── test_paca_pld.py    # Testes unitários PaCA, PLD, LHDQ, FedALA e resgate PUMA
     │   └── plot/                   # Scripts de pós-processamento e geração de gráficos científicos
     ├── utils/                      # Utilitários compartilhados de rede, matemática e dados
     │   ├── network_utils.py        # Framing TCP (4 bytes !I + pickle) e validação do protocolo V2I (v1)
@@ -81,7 +92,7 @@ FL_ServerPuma/
     │   └── model_utils.py          # Escrita atômica (write_json_atomic, save_state_dict_atomic), seed
     ├── dataset/                    # Geradores de dados particionados (IID / Non-IID Patológico / Dirichlet)
     │   ├── utils/dataset_utils.py  # Funções canônicas: separate_data, split_data, save_file
-    │   └── generate_*.py           # Scripts para MNIST, Cifar10, Cifar100, EuroSAT, Flowers102, GTSRB, OxfordPets, etc.
+    │   └── generate_*.py           # Scripts para MNIST, Cifar10, Cifar100, Banking77, CFColor, ChessBench, EuroSAT, Flowers102, GTSRB, OxfordPets, etc.
     └── v2v_fl/                     # Subsistema de FL Veicular Descentralizado (V2V e V2I)
         ├── v2v_docker_orchestrator.py # Orquestrador SUMO + Docker para V2V D-PSGD (eleição por Medoid)
         ├── v2i_docker_orchestrator.py # Orquestrador SUMO + Docker para V2I (handover entre RSUs fixas)
@@ -116,7 +127,10 @@ uvx ruff check src/
 uvx ruff format --check src/
 ```
 
-> **Nota sobre Testes**: O repositório não possui suíte de testes unitários automatizados (`pytest`). Toda validação de mudanças deve ser feita via checagem estática (`uvx ruff check`), verificação de sintaxe (`uv run python -m py_compile <arquivo>`) e execução controlada de rodadas curtas (`--rounds 2`).
+> **Nota sobre Testes**: O repositório não possui suíte global automatizada via `pytest`. Toda validação deve combinar checagem estática (`uvx ruff check`, `uvx ruff format --check`, `uv run --no-sync python -m py_compile`), os scripts de testes unitários dedicados dos subsistemas PEFT/VLM e rodadas curtas controladas (`--rounds 2`):
+> - `PYTHONPATH=src:src/system uv run --no-sync python src/system/peft_common/test_paca_pld.py`
+> - `PYTHONPATH=src:src/system uv run --no-sync python src/system/lora_d1/test_d1_pipeline.py`
+> - `PYTHONPATH=src:src/system uv run --no-sync python src/system/lora_lfm/test_lfm_pipeline.py`
 
 ### 3.2 Geração de Datasets Particionados
 Os datasets ficam em `src/dataset/<NomeDataset>/{train,test}/*.npz` com metadados em `config.json`.
@@ -150,7 +164,12 @@ cd src/system
 # 3. SLM (Qwen3-VL-2B) + OxfordPets + QLoRA (4-bit NF4)
 ./run.sh --model slm --dataset OxfordPets --clients 6 --rounds 25 \
   --strategy lora --qlora --ala 1 --epochs 2
+
+# 4. DecisionD1 (d1-2B) + Banking77 + QLoRA + SoRA + PUMA-GT Plus + LHDQ + Timeout
+./run.sh --model d1 --dataset Banking77 --clients 16 --rounds 20 \
+  --strategy sora_with_schedule --qlora --adaptive-paca --sora-prune --delta-coding --timeout 365.9
 ```
+> **Flags úteis do `run.sh`**: `--dataset-clients <n>` define o total de partições ao gerar/validar datasets, `--skip-dataset` pula a verificação do gerador e `--pld` ativa o *Progressive Layer Dropping* (ortogonal ao PaCA).
 
 ### 3.4 Execução em Contêineres Docker e V2X (V2V / V2I)
 ```bash
@@ -181,9 +200,10 @@ Definido em `src/utils/network_utils.py`. Toda mensagem usa um cabeçalho de **4
 1. **Handshake Inicial (Conexão)**:
    - Cliente $\rightarrow$ Servidor: `send_data(s, client_idx)` (`int`).
 2. **Início da Rodada $t$ (Servidor $\rightarrow$ Cliente)**:
-   - *Apenas se `model in ['clip', 'slm']`*:
+   - *Apenas se `model in ['clip', 'slm', 'lfm', 'd1']`*:
      - Servidor envia `client_paca` (`int`: número de camadas superiores ativas).
      - Servidor envia `client_rank` (`int`: rank alvo alocada para o cliente).
+     - Quando `--pld` está ativo, envia também a configuração/taxa do *Progressive Layer Dropping* (PLD) ortogonal à janela PaCA.
    - Servidor envia `payload` (`dict`: `state_dict` comprimido via INT8, LHDQ ou `bf16` adapter-only no QLoRA).
    - Servidor envia `prune` (`int`: flag de poda estrutural para CNN).
    - *Apenas se `round_num >= 2 and prune == 1 and model == 'cnn'`*:
@@ -198,7 +218,7 @@ Definido em `src/utils/network_utils.py`. Toda mensagem usa um cabeçalho de **4
      6. `test_loss` (`float`: loss local média)
      7. `client_processing_overhead` (`float`: segundos gastos em compressão/descompressão/reestruturação)
 4. **Barreira de Fim de Rodada (Servidor $\rightarrow$ Cliente)**:
-   - Se `model == 'slm'`: Servidor envia `send_data(conn, "end")` e cliente lê com `recv_data(s)`.
+   - Se `model in ['slm', 'lfm', 'd1']`: Servidor envia `send_data(conn, "end")` e cliente lê com `recv_data(s)`.
    - Se `model in ['cnn', 'clip']`: Servidor envia bytes crus `conn.send(b"end")` e cliente lê com `s.recv(3)`.
 
 ### 4.2 Fluxo Descentralizado V2V-OTA (`v2v_docker_orchestrator.py`)
@@ -252,7 +272,9 @@ Onde:
 3. **Fator de Platô ($\phi^c_{\text{plateau}}$) e Mecanismos de Segurança**:
    - Após a rodada 12, se a acurácia do cliente estabilizar ($\mu_{\text{acc}} \ge 0.90 \cdot \text{Acc}_{\text{best}}$ e $\sigma_{\text{acc}} < 1.8\%$ em janela de 5 rodadas), $\phi^c_{\text{plateau}} = \max(0.45,\; 1.0 - 0.025 \times \text{plateau\_rounds})$.
    - **Freio de Emergência Global (*Plateau Brake*)**: Se a acurácia global cair $> 3.0\text{ pp}$ em relação ao pico das últimas 10 rodadas, o decaimento por platô é suspenso ($\phi^c_{\text{plateau}} = 1.0$).
-   - **Panic Reversal**: Se a acurácia de um cliente cair $> 2.0\text{ pp}$ logo após uma redução de PaCA/Rank, o servidor reverte imediatamente (+2 camadas / +2 ranks) e zera o contador de platô.
+   - **Panic Reversal**: Se a acurácia de um cliente cair $> 2.0\text{ pp}$ logo após uma redução de PaCA/Rank, o servidor reverte (+2 camadas / +2 ranks) e reduz o contador de platô — porém o **Panic Reversal é bloqueado sob timeouts consecutivos (`consecutive_timeouts > 0`)** tanto em PaCA quanto em Rank, e reversões de PaCA são limitadas por `max_safe_paca` para evitar oscilações acima do orçamento viável de *stragglers*.
+   - **Timeout Rescue & `max_safe_paca`**: Sob `--timeout`, clientes com `consecutive_timeouts > 0` têm `ideal_paca` limitado a `max_safe_paca` (ou `current_paca - 1`) e ignoram o cooldown de descida para acelerar o resgate de volta ao prazo.
+   - **Quorum PaCA por Camada**: Na agregação heterogênea de PaCA, camadas com cobertura `< ceil(0.5 * total_active)` ou com menos de `max(2, ceil(0.35 * total_active))` atualizações preservam os pesos globais anteriores em vez de agregar atualizações escassas.
    - **Cooldown e Limites de Transição**: PaCA varia no máximo $\pm 2$ camadas por rodada com cooldown de 2 rodadas; Rank varia no máximo $-1$ (redução) ou $+2$ (aumento) por rodada com cooldown de 3 rodadas.
 
 ### 5.3 SoRA, Poda Iterativa de Rank e Agregação Heterogênea
@@ -262,7 +284,7 @@ Onde:
   - Suporta clientes com diferentes ranks (truncamento/alinhamento até o rank global) e diferentes janelas PaCA (camadas congeladas no cliente não enviam atualizações e o servidor preserva os pesos globais naquelas fatias fazendo média apenas sobre os clientes que treinaram a camada).
 
 ### 5.4 QLoRA (`--qlora` em `src/system/lora_slm/qlora.py`)
-- Disponível para `--model slm --strategy lora` no modo centralizado.
+- Disponível no modo centralizado para `--model slm`, `lfm` e `d1` com `--strategy lora`, `sora_with_schedule` ou `sora_no_schedule` (incluindo QSoRA).
 - Carrega o backbone `Qwen3-VL-2B-Instruct` em **4-bit NF4** com **Double Quantization** (`bnb_4bit_compute_dtype=torch.bfloat16`), congela 100% do backbone (`verify_qlora_freezing` garante que nenhum `Params4bit` tenha `requires_grad=True`) e usa o otimizador `AdamW` padrão nos adaptadores treináveis (com `clip_grad_norm_` a 1.0 para estabilidade Non-IID; `paged_adamw_8bit` permanece configurável via `model.qlora.optimizer`).
 - **Invariante de Comunicação QLoRA**: Apenas os adaptadores LoRA (`slm_model.<peft_canonical_key>`) e a cabeça `classifier.*` trafegam pela rede (validado por `assert_adapter_only_payload`), com suporte completo a quantização de transporte (**INT8** padrão ou **LHDQ** via `--delta-coding`). O servidor acumula os deltas em `float32` antes de converter de volta para `bfloat16`.
 
