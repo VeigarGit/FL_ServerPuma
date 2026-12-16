@@ -67,6 +67,13 @@ def _prepare_slm_test_loader(state, X, y, batch_size=32):
 def load_test_data(state, dataset, client_idx=0, batch_size=32):
     try:
         test_data = read_client_data(dataset, client_idx if client_idx is not None else 0, is_train=False)
+        max_samples = getattr(state.args, 'max_samples', 0)
+        if max_samples < 0:
+            raise ValueError("max_samples deve ser >= 0")
+        if max_samples:
+            test_data = test_data[:max_samples]
+            logger.warning("TESTE RÁPIDO: avaliação do servidor limitada a %s amostras",
+                           len(test_data))
         X, y = zip(*test_data)
         X = torch.stack(X)
         y = torch.tensor(y)

@@ -26,7 +26,8 @@ def parse_args():
     parser.add_argument("--device", type=str, default="cuda", choices=["cpu", "cuda", "mps"])
     parser.add_argument('-did', "--device_id", type=str, default="0")
     parser.add_argument("--ala", type=int, default=0)
-    parser.add_argument("--model", type=str, default="cnn")
+    parser.add_argument("--model", type=str, default="cnn",
+                        choices=["cnn", "clip", "slm", "vgg", "vgg11", "vgg13", "vgg16", "vgg19"])
     parser.add_argument('--config', type=str, default="lora_clip/train_config.yml")
     parser.add_argument('--experiments', type=int, default=1)
     parser.add_argument('--run-id', type=int, default=1)
@@ -54,4 +55,9 @@ def parse_args():
     parser.add_argument('--skip-post-eval', action='store_true', help='Pula todas as avaliações pós-treino no cliente (local_test_acc e train_acc) para máxima velocidade, mantendo apenas Global Model Test Acc')
     parser.add_argument('--skip-train-eval', action='store_true', help='Pula apenas a avaliação demorada no conjunto de treino pós-treino')
 
-    return parser.parse_args()
+    parser.add_argument('--max-samples', type=int, default=0,
+                        help='Teste rápido: limita cada partição em memória (0 = completa)')
+    args = parser.parse_args()
+    if args.max_samples < 0:
+        parser.error('--max-samples deve ser >= 0')
+    return args

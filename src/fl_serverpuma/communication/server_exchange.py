@@ -1,5 +1,5 @@
 # Responsabilidade: Executa a troca de uma rodada com um cliente: prepara o estado a enviar,
-# aplica as políticas e recebe atualização e métricas sob os locks existentes.
+# aplica políticas/poda VGG com índices globais e recebe atualizações sob os locks existentes.
 #
 # Principais funções: handle_client.
 
@@ -16,6 +16,7 @@ import torch.nn as nn
 from fl_serverpuma.models.clip.sora_pruning import get_trainable_state_dict
 from fl_serverpuma.models.slm.sora_pruning import get_trainable_state_dict as get_trainable_state_dict_slm
 from fl_serverpuma.algorithms.pruning.structural import prune_and_restructure
+from fl_serverpuma.algorithms.pruning.vgg import select_vgg_channels, slice_vgg_state
 from fl_serverpuma.algorithms.pruning.nisp import prune_fc1
 from fl_serverpuma.algorithms.pruning.snip import snip_pruning
 from fl_serverpuma.algorithms.pruning.snip import apply_mask
@@ -36,6 +37,7 @@ from fl_serverpuma.models.size import get_state_dict_size_mb
 logger = logging.getLogger(__name__)
 
 def handle_client(state, conn, client_updates, client_weights, round_num, client_id, client_accuracies, client_losses):
+    is_vgg = state.args.model in ("vgg", "vgg11", "vgg13", "vgg16", "vgg19")
     bit_rate = []
     masks = []
     if 'socket_lock' not in state.clients_info[client_id]:
@@ -129,6 +131,22 @@ def handle_client(state, conn, client_updates, client_weights, round_num, client
             state.clients_info[client_id]['server_pruning_time'] = cnn_prune_time
             logger.info(f"--- SERVER: PRUNING COMPLETE ({cnn_prune_time:.2f}s) ---")
 
+        if round_num >= 2 and state.prune == 1 and is_vgg:
+            pruning_start = time.time()
+            info = state.clients_info[client_id]
+            if 'vgg_indices' not in info:
+                info['pruning_rate'] = new_set_amount_prune(state, client_id)
+                info['vgg_indices'] = select_vgg_channels(
+                    state.global_model, info['pruning_rate']
+                )
+                info['original_model_size'] = get_state_dict_size_mb(state.global_model)
+            g_model_pruned = slice_vgg_state(current_global_state, info['vgg_indices'])
+            max_amount = {'rate': info['pruning_rate'], 'indices': info['vgg_indices']}
+            info['server_pruning_time'] = time.time() - pruning_start
+            logger.info("VGG cliente %s: poda %.1f%%, estado %.2f -> %.2f MB",
+                        client_id, 100 * info['pruning_rate'], info['original_model_size'],
+                        get_state_dict_size_mb(g_model_pruned))
+
         # --- Medição granular: quantização do servidor ---
         server_quant_start = time.time()
         comm_start = time.time()
@@ -138,8 +156,10 @@ def handle_client(state, conn, client_updates, client_weights, round_num, client
                     and round_num >= 2 
                     and client_id in state.previous_sent_state)
 
-        if round_num >= 2 and state.prune == 1 and state.args.model == 'cnn':
+        if round_num >= 2 and state.prune == 1 and (state.args.model == 'cnn' or is_vgg):
             size_before = (len(pickle.dumps(g_model_pruned)) + 4) / (1024 * 1024)
+            if is_vgg:
+                size_before += (len(pickle.dumps(max_amount)) + 4) / (1024 * 1024)
             if use_lhdq:
                 prev_state = state.previous_sent_state.get(client_id, {})
                 g_model_pruned = lhdq_encode(g_model_pruned, prev_state)
@@ -155,7 +175,9 @@ def handle_client(state, conn, client_updates, client_weights, round_num, client
 
             bytes_sent = send_data(conn, g_model_pruned)
             send_data(conn, state.prune)
-            send_data(conn, max_amount)
+            metadata_bytes = send_data(conn, max_amount)
+            if is_vgg:
+                bytes_sent += metadata_bytes
             size_after = bytes_sent / (1024 * 1024)
             with state.lock:
                 state.sended_withouquant.append(state.sended_withouquant[-1] + size_before)
@@ -279,6 +301,13 @@ def handle_client(state, conn, client_updates, client_weights, round_num, client
 
         if updated_state is not None:
             with state.lock:
+                if is_vgg:
+                    # A agregação enumera a ordem de chegada, não o ID externo do cliente.
+                    position = len(client_updates)
+                    indices = state.clients_info[client_id].get('vgg_indices')
+                    state.client_masks[position] = (
+                        {'vgg_indices': indices} if indices is not None else {}
+                    )
                 client_updates.append(updated_state)
                 client_weights.append(dataset_size)
 

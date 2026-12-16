@@ -227,7 +227,7 @@ Limitações conhecidas estão na seção “Limites e manutenção” do invent
 
 ## Inventário de responsabilidades
 
-Inventário de referência em 08/11/2026. Caminhos relativos à raiz do projeto, salvo indicação de uma base diferente. Dados/resultados são uma fotografia local e podem mudar entre execuções.
+Inventário de referência em 08/11/2026; entradas VGG/testes atualizadas em 15/12/2026. Caminhos relativos à raiz do projeto, salvo indicação de uma base diferente. Dados/resultados são uma fotografia local e podem mudar entre execuções.
 
 ### 1. Estado atual e conteúdo de `src/system`
 
@@ -355,6 +355,8 @@ Cada linha descreve um arquivo atual. Os pontos de entrada delegam trabalho aos 
 | `src/fl_serverpuma/algorithms/pruning/__init__.py` | Marca este diretório como pacote Python; não contém lógica operacional. |
 | `src/fl_serverpuma/algorithms/pruning/nisp.py` | Calcula importância de neurônios a partir de ativações e aplica a poda da camada totalmente conectada. |
 | `src/fl_serverpuma/algorithms/pruning/snip.py` | Calcula máscaras de poda SNIP com gradientes e aplica as máscaras ao modelo. |
+| `src/fl_serverpuma/algorithms/pruning/vgg.py` | Seleciona canais e neurônios VGG por L2, extrai estados compactos e ajusta camadas/BatchNorm mantendo índices globais. |
+| `tests/test_vgg_pruning.py` | Valida poda VGG contra referência mascarada, gradientes, variantes, limites e agregação com canais não contíguos. |
 | `src/fl_serverpuma/algorithms/pruning/structural.py` | Aplica poda e reestruturação do modelo; mantém funções de restauração de tamanho por máscaras. |
 
 #### `communication/`
@@ -459,6 +461,7 @@ Cada linha descreve um arquivo atual. Os pontos de entrada delegam trabalho aos 
 | Arquivo | Responsabilidade |
 | --- | --- |
 | `src/fl_serverpuma/models/__init__.py` | Marca este diretório como pacote Python; não contém lógica operacional. |
+| `src/fl_serverpuma/models/vgg.py` | Define VGG11/13/16/19 com BatchNorm, padding MNIST e construção por dataset; retorna logits. |
 | `src/fl_serverpuma/models/cnn.py` | Define SimpleModel: CNN com duas etapas convolucionais e camadas totalmente conectadas para classificação. |
 | `src/fl_serverpuma/models/complexity.py` | Calcula complexidade por camada e medidas SynExp por meio de LayerComplexityCalculator e SynExpSimple. |
 | `src/fl_serverpuma/models/flops.py` | Conta ou estima FLOPs de um modelo para determinada entrada. |
@@ -630,3 +633,22 @@ A divisão segue as responsabilidades atuais da pesquisa. `ServerState` e `Clien
 Foram preservados equações, opções CLI, formatos de mensagens, nomes de métricas e caminhos dos resultados. Verificações de comandos, caminhos, Compose, shell, agregação, políticas adaptativas, HDF5, SoRA e contratos TCP não substituem treinamentos completos, execução Docker/SUMO nem validação integral do notebook.
 
 A inspeção também identificou uma limitação anterior: o ramo P2P de CLIP/SLM importa `set_trainable_state_dict`, mas essa função já não existia nas implementações anteriores de SoRA. A refatoração não implementa essa funcionalidade ausente; esse ramo continua precisando de uma correção própria.
+
+### Validação operacional VGG (08/12/2026)
+
+As CLIs permitem limitar as partições em memória com `--max-samples` (0 preserva
+os dados completos). O servidor aceita `--round-timeout` como prazo inicial e piso
+adaptativo; VGG inicia com 1800 segundos quando omitido. A coordenação aborta uma
+rodada incompleta antes de reutilizar conexões. Avaliação e treino CNN/VGG mostram
+progresso por batches. Esses recursos não modificam os arquivos dos datasets.
+
+### Poda estrutural VGG (15/12/2026)
+
+No fluxo centralizado, `--prune 1 --pm OPALA` seleciona canais por norma L2 no VGG
+a partir da segunda rodada. A taxa vem da política adaptativa existente; índices
+por cliente ficam fixos na sessão. O servidor mantém o modelo global completo e
+agrega os estados compactos por índices, preservando posições não cobertas.
+BatchNorm acompanha a seleção de canais e a camada final preserva todas as classes.
+O protocolo VGG podado inclui um dicionário com taxa/índices após o flag de poda;
+servidor e clientes devem usar a mesma versão. P2P VGG com poda, SNIP e NISP não
+são suportados. A implementação CNN anterior permanece em seu caminho próprio.

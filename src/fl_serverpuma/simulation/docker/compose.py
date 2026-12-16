@@ -106,7 +106,7 @@ if __name__ == "__main__":
     parser.add_argument('--rounds', type=int, default=5, help='Number of training rounds')
     parser.add_argument('--prune', type=int, default=0, help='Enable Adaptive Pruning (1 = On, 0 = Off)')
     parser.add_argument('--ala', type=int, default=0, help='Enable FedALA (0 = On, 1 = Off/FedAvg)')
-    parser.add_argument('--model', type=str, default='cnn', choices=['cnn', 'clip'], help='Model to use (cnn or clip)')
+    parser.add_argument('--model', type=str, default='cnn', choices=['cnn', 'clip', 'vgg', 'vgg11', 'vgg13', 'vgg16', 'vgg19'], help='Model to use')
     parser.add_argument('--strategy', type=str, default='lora', choices=['lora', 'sora_with_schedule', 'sora_no_schedule'], help='Training strategy')
     parser.add_argument('--prune-freq', type=int, default=0, help='Prune frequency in rounds (0 = disabled)')
     

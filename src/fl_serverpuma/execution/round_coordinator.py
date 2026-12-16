@@ -40,8 +40,13 @@ def run_server(state, times):
         state.time_threshold = 1800.0
     elif state.args.model == 'clip':
         state.time_threshold = 600.0
+    elif state.args.model in ('vgg', 'vgg11', 'vgg13', 'vgg16', 'vgg19'):
+        state.time_threshold = 1800.0
     else:
         state.time_threshold = 120.0
+    if getattr(state.args, 'round_timeout', None) is not None:
+        state.time_threshold = state.args.round_timeout
+    logger.info("Timeout inicial por rodada: %.1fs", state.time_threshold)
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -107,6 +112,22 @@ def run_server(state, times):
                 remaining_time = max(0.0, state.time_threshold - (time.time() - init_time))
                 t.join(timeout=remaining_time)
 
+            # Nunca reutilizar um socket enquanto a troca da rodada anterior está ativa.
+            if any(t.is_alive() for t in threads) or not client_updates:
+                state.stop_event.set()
+                for conn in state.client_connections:
+                    try:
+                        conn.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                    conn.close()
+                for t in threads:
+                    t.join(timeout=1)
+                raise RuntimeError(
+                    f"Rodada {round_num + 1} abortada: timeout ou nenhuma atualização. "
+                    "Treinamento incompleto; aumente --round-timeout ou use --max-samples."
+                )
+
             if round_num == 0 or (state.args.model == 'slm' and client_updates):
                 set_threshold(state)
 
@@ -117,6 +138,11 @@ def run_server(state, times):
             logger.debug(f"Client updates length: {len(client_updates)}")
 
             if client_updates:
+                if state.args.model in ('vgg', 'vgg11', 'vgg13', 'vgg16', 'vgg19'):
+                    round_pruning_time += sum(
+                        info.get('server_pruning_time', 0.0)
+                        for info in state.clients_info.values()
+                    )
                 logger.info(f"Round {round_num + 1}: Aggregating {len(client_updates)} updates")
                 state.aggregated_clients.append(len(client_updates))
 

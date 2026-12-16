@@ -18,6 +18,7 @@ from fl_serverpuma.models.clip.model import build_model
 from fl_serverpuma.algorithms.personalization.ala import ALA
 from fl_serverpuma.algorithms.personalization.ala_lora import ALA_LoRA
 from fl_serverpuma.models.cnn import SimpleModel
+from fl_serverpuma.models.vgg import build_vgg
 from fl_serverpuma.data.client_loaders import load_data
 from fl_serverpuma.execution.client_session import ClientSession
 
@@ -74,6 +75,10 @@ def initialize_client(args):
 
     # Adoção de Structural Pattern Matching
     match args.model:
+        case "vgg" | "vgg11" | "vgg13" | "vgg16" | "vgg19":
+            if args.mode == 'decentralized' and args.prune == 1:
+                raise ValueError("Poda VGG requer servidor centralizado; use --prune 0 no P2P")
+            model = build_vgg(args.model, args.dataset)
         case 'cnn':
             match args.dataset:
                 case 'MNIST':
@@ -133,8 +138,8 @@ def initialize_client(args):
     try:
         is_clip_flag = (args.model == 'clip')
         is_slm_flag = (args.model == 'slm')
-        train_loader = load_data(args.dataset, args.client_idx, device, is_train=True, batch_size=args.batch_size, is_clip=is_clip_flag, is_slm=is_slm_flag, slm_config=run_config if is_slm_flag else None)
-        test_loader = load_data(args.dataset, args.client_idx, device, is_train=False, batch_size=args.batch_size, is_clip=is_clip_flag, is_slm=is_slm_flag, slm_config=run_config if is_slm_flag else None)
+        train_loader = load_data(args.dataset, args.client_idx, device, is_train=True, batch_size=args.batch_size, is_clip=is_clip_flag, is_slm=is_slm_flag, slm_config=run_config if is_slm_flag else None, max_samples=getattr(args, "max_samples", 0))
+        test_loader = load_data(args.dataset, args.client_idx, device, is_train=False, batch_size=args.batch_size, is_clip=is_clip_flag, is_slm=is_slm_flag, slm_config=run_config if is_slm_flag else None, max_samples=getattr(args, "max_samples", 0))
         logger.info(f"Data loaded successfully - Train batches: {len(train_loader)}, Test batches: {len(test_loader)}")
     except Exception as e:
         logger.exception("Error loading data")

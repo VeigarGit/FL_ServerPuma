@@ -1,6 +1,6 @@
 # Sumário hierárquico de dependências
 
-Levantamento do código presente no workspace em 08/11/2026. Este documento organiza os arquivos como capítulos de um livro: o arquivo importado aparece indentado abaixo do arquivo que o importa.
+Levantamento do código presente no workspace em 15/12/2026. Este documento organiza os arquivos como capítulos de um livro: o arquivo importado aparece indentado abaixo do arquivo que o importa.
 
 ## Como ler
 
@@ -12,7 +12,7 @@ Levantamento do código presente no workspace em 08/11/2026. Este documento orga
 - Os links com nomes de arquivos abrem o código; os links numéricos navegam dentro deste sumário.
 - Os nomes dos módulos são relativos a `src/fl_serverpuma/`; caminhos do notebook e dos scripts aparecem a partir da raiz do projeto.
 
-**Cobertura:** 120 módulos Python, 185 relações distintas entre módulos e 7 dependências internas do notebook. Imports repetidos do mesmo arquivo são agrupados em uma entrada. Os marcadores `__init__.py` estão no apêndice.
+**Cobertura:** 122 módulos Python, 191 relações distintas entre módulos e 7 dependências internas do notebook. Imports repetidos do mesmo arquivo são agrupados em uma entrada. Os marcadores `__init__.py` estão no apêndice.
 
 A árvore considera imports explícitos, inclusive dentro de funções, sem executar o projeto. Não representa chamadas de funções, leitura de YAML/datasets, imports dinâmicos ou dependências externas como PyTorch. Os comandos de inicialização estão separados ao final. Esta é uma fotografia do código: mudanças nos imports exigem atualizar o documento.
 
@@ -120,7 +120,7 @@ Ponto de entrada do servidor: lê a CLI, seleciona dispositivo e inicia os exper
 
         - <a id="sec-1-2-7-1"></a>**1.2.7.1** [algorithms/alignment.py](../src/fl_serverpuma/algorithms/alignment.py) — Alinha tensores locais/podados às dimensões globais e constrói máscaras de cobertura para agregação. **[sem imports internos]**
 
-            **Funções/métodos:** `_are_compatible_with_pruning`, `_align_to_global_structure`, `_align_with_mask`, `_get_mask`, `_align_conv_weights`, `_align_linear_weights`, `_align_bias`.
+            **Funções/métodos:** `_are_compatible_with_pruning`, `_align_to_global_structure`, `_align_with_mask`, `_get_mask`, `_align_conv_weights`, `_align_linear_weights`, `_align_bias`, `_align_indexed_tensor`.
 
     - <a id="sec-1-2-8"></a>**1.2.8** [algorithms/adaptation/latency.py](../src/fl_serverpuma/algorithms/adaptation/latency.py) — Calcula a meta de latência e o timeout amortecido a partir das medições dos clientes. **[sem imports internos]**
 
@@ -179,6 +179,14 @@ Ponto de entrada do servidor: lê a CLI, seleciona dispositivo e inicia os exper
                 **Funções/métodos:** `CustomCollator.__init__`, `CustomCollator.__call__`, `resolve_label_metadata`, `encode_label`, `build_dataloaders`.
 
         - <a id="sec-1-2-9-13"></a>**1.2.9.13** [models/size.py](../src/fl_serverpuma/models/size.py) — dependência já detalhada em [1.2.5](#sec-1-2-5).
+
+        - <a id="sec-1-2-9-14"></a>**1.2.9.14** [algorithms/pruning/vgg.py](../src/fl_serverpuma/algorithms/pruning/vgg.py) — Seleciona canais/neurônios por L2 e compacta VGG, BatchNorm e mapas de índices globais.
+
+            **Funções/métodos:** `select_vgg_channels`, `slice_vgg_state`, `compact_vgg`.
+
+            - <a id="sec-1-2-9-14-1"></a>**1.2.9.14.1** [models/vgg.py](../src/fl_serverpuma/models/vgg.py) — Define VGG e resolve canais/classes por dataset. **[sem imports internos]**
+
+                **Funções/métodos:** `VGG.__init__`, `VGG.forward`, `build_vgg`.
 
     - <a id="sec-1-2-10"></a>**1.2.10** [data/server_data.py](../src/fl_serverpuma/data/server_data.py) — dependência já detalhada em [1.2.9.12](#sec-1-2-9-12).
 
@@ -248,6 +256,8 @@ Ponto de entrada do servidor: lê a CLI, seleciona dispositivo e inicia os exper
 
     - <a id="sec-1-3-10"></a>**1.3.10** [models/slm/adaptation.py](../src/fl_serverpuma/models/slm/adaptation.py) **[import local/condicional]** — dependência já detalhada em [1.3.5.1](#sec-1-3-5-1).
 
+    - <a id="sec-1-3-11"></a>**1.3.11** [models/vgg.py](../src/fl_serverpuma/models/vgg.py) — dependência já detalhada em [1.2.9.14.1](#sec-1-2-9-14-1).
+
 <a id="sec-2"></a>
 
 ## 2. [execution/client.py](../src/fl_serverpuma/execution/client.py)
@@ -291,6 +301,8 @@ Ponto de entrada do cliente: cria a sessão e seleciona o fluxo centralizado ou 
     - <a id="sec-2-2-8"></a>**2.2.8** [models/slm/config.py](../src/fl_serverpuma/models/slm/config.py) **[import local/condicional]** — dependência já detalhada em [1.3.4](#sec-1-3-4).
 
     - <a id="sec-2-2-9"></a>**2.2.9** [models/slm/model.py](../src/fl_serverpuma/models/slm/model.py) **[import local/condicional]** — dependência já detalhada em [1.3.5](#sec-1-3-5).
+
+    - <a id="sec-2-2-10"></a>**2.2.10** [models/vgg.py](../src/fl_serverpuma/models/vgg.py) — dependência já detalhada em [1.2.9.14.1](#sec-1-2-9-14-1).
 
 - <a id="sec-2-3"></a>**2.3** [execution/centralized_client.py](../src/fl_serverpuma/execution/centralized_client.py) — Executa o ciclo de comunicação, treinamento e avaliação do cliente conectado ao servidor.
 
@@ -353,6 +365,8 @@ Ponto de entrada do cliente: cria a sessão e seleciona o fluxo centralizado ou 
         **Funções/métodos:** `save_results`.
 
         - <a id="sec-2-3-5-1"></a>**2.3.5.1** [paths.py](../src/fl_serverpuma/paths.py) — dependência já detalhada em [1.2.11.1](#sec-1-2-11-1).
+
+    - <a id="sec-2-3-6"></a>**2.3.6** [algorithms/pruning/vgg.py](../src/fl_serverpuma/algorithms/pruning/vgg.py) — dependência já detalhada em [1.2.9.14](#sec-1-2-9-14).
 
 - <a id="sec-2-4"></a>**2.4** [execution/peer_client.py](../src/fl_serverpuma/execution/peer_client.py) — Executa treinamento descentralizado, listener P2P e reação aos sinais de encontros, mantendo a sincronização original.
 
@@ -990,3 +1004,27 @@ Os arquivos abaixo não têm imports explícitos nem inicialização operacional
 ## Documentação relacionada
 
 - [Guia de desenvolvimento, arquitetura e responsabilidades](../AGENTS.md).
+
+## Ajustes operacionais de validação VGG (08/12/2026)
+
+Sem novos imports internos ou funções: `parse_args` nas CLIs valida `--max-samples`;
+no servidor, também valida `--round-timeout`. `load_data` e `load_test_data` limitam
+partições somente em memória. `run_server` configura o timeout e aborta trocas
+incompletas antes de reutilizar sockets; `set_threshold` respeita o piso explícito.
+`evaluate_model` e `local_training` registram progresso por batches.
+`run_centralized` avalia o estado VGG global completo e valida a confirmação da rodada.
+`save_results` em `persistence/server_results.py` e `persistence/client_results.py`
+registra `max_samples` como atributo HDF5. `run.sh` encaminha as opções de teste.
+O arquivo `tests/test_vgg.py` não está mais presente no workspace; seu registro foi removido.
+
+## Testes de poda VGG (15/12/2026)
+
+[tests/test_vgg_pruning.py](../tests/test_vgg_pruning.py) — Testa equivalência com
+referência mascarada, backward, variantes, limites e agregação por índices.
+
+**Funções/métodos:** `VGGPruningTest.setUp`, `VGGPruningTest.test_masked_reference_and_backward`, `VGGPruningTest.test_variants_identity_dtype_and_limits`, `VGGPruningTest.test_sparse_indices_weighted_aggregation`, `VGGPruningTest.test_noop_roundtrip_and_batchnorm_coverage`.
+
+Imports internos do teste (3, fora da contagem do pacote):
+- [algorithms/aggregation.py](../src/fl_serverpuma/algorithms/aggregation.py).
+- [algorithms/pruning/vgg.py](#sec-1-2-9-14).
+- [models/vgg.py](#sec-1-2-9-14-1).

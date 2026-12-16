@@ -4,9 +4,14 @@
 # Principais funções: dequantization, quantization, evaluate_model, set_parameters,
 # resize_model_to_pruned.
 
+import logging
+import time
+
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
+
+logger = logging.getLogger(__name__)
 
 def dequantization(global_state: dict) -> dict:
     """Reverte a quantização int8 para tensores float normais."""
@@ -38,6 +43,8 @@ def quantization(state_dict: dict) -> dict:
 
 def evaluate_model(model: nn.Module, data_loader: DataLoader):
     """Avalia o modelo e retorna (Acurácia, Loss Média)."""
+    logger.info("Avaliação iniciada: %s batches", len(data_loader))
+    progress_time = time.monotonic()
     model.eval()
     correct = 0
     total = 0
@@ -96,6 +103,10 @@ def evaluate_model(model: nn.Module, data_loader: DataLoader):
             
             _, predicted = torch.max(output, 1)
             total += y.size(0)
+            if (batch_idx + 1 == len(data_loader)
+                    or time.monotonic() - progress_time >= 10):
+                logger.info("Avaliação: %s/%s batches", batch_idx + 1, len(data_loader))
+                progress_time = time.monotonic()
             
             #print(f"[Teste D] Chamando sum().item()...")
             correct += (predicted == y).sum().item()

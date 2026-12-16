@@ -48,6 +48,8 @@ ROUNDS=5
 DATASET="MNIST"
 BATCH_SIZE=32
 MAX_CLIENTS=25
+MAX_SAMPLES=0
+ROUND_TIMEOUT=""
 SIMULATIONS=1
 START_RUN=1
 EXP_NAME_OVERRIDE=""
@@ -130,7 +132,9 @@ Opções de Treinamento:
   --exp-name <nome>           Nome customizado do experimento
 
 Opções de Modelo:
-  -m, --model <tipo>          Modelo: cnn ou clip (padrão: cnn)
+  --max-samples <n>          Limita cada partição em memória (0 = completa)
+  --round-timeout <segundos> Timeout inicial e mínimo do servidor
+  -m, --model <tipo>          Modelo: cnn, clip, slm, vgg/vgg11/vgg13/vgg16/vgg19 (padrão: cnn)
   --strategy <tipo>           Estratégia: lora, sora_with_schedule, etc. (padrão: lora)
   --rank <n>                  Rank do LoRA/SoRA (padrão: 8)
   --config <path>             Caminho do YAML de config CLIP (padrão: lora_clip/train_config.yml)
@@ -203,6 +207,8 @@ while [ $# -gt 0 ]; do
         -d|--dataset) DATASET="$2"; shift 2 ;;
         --batch-size) BATCH_SIZE="$2"; shift 2 ;;
         --max-clients) MAX_CLIENTS="$2"; shift 2 ;;
+        --max-samples) MAX_SAMPLES="$2"; shift 2 ;;
+        --round-timeout) ROUND_TIMEOUT="$2"; shift 2 ;;
         --simulations) SIMULATIONS="$2"; shift 2 ;;
         --start-run) START_RUN="$2"; shift 2 ;;
         --exp-name) EXP_NAME_OVERRIDE="$2"; shift 2 ;;
@@ -436,6 +442,7 @@ for RUN in $(seq $START_RUN $END_RUN); do
         --dim $DIM \
         --batch-size $BATCH_SIZE \
         --max-clients $MAX_CLIENTS \
+        --max-samples $MAX_SAMPLES \
         --prune $PRUNE \
         --device $DEVICE \
         -did $DEVICE_ID \
@@ -450,6 +457,9 @@ for RUN in $(seq $START_RUN $END_RUN); do
         --run-id $RUN \
         --exp-name $EXP_NAME \
         --timestamp $TIMESTAMP"
+    if [ -n "$ROUND_TIMEOUT" ]; then
+        SERVER_CMD="$SERVER_CMD --round-timeout $ROUND_TIMEOUT"
+    fi
     if [ "$ADAPTIVE_PACA" -eq 1 ]; then
         SERVER_CMD="$SERVER_CMD --adaptive-paca"
     fi
@@ -506,6 +516,7 @@ for RUN in $(seq $START_RUN $END_RUN); do
 
         CLIENT_CMD="OMP_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false CUDA_VISIBLE_DEVICES=$CLIENT_DEVICE_ID uv run python -m fl_serverpuma.execution.client \
             --client-idx $i \
+            --max-samples $MAX_SAMPLES \
             --host $HOST \
             --port $PORT \
             --dataset $DATASET \

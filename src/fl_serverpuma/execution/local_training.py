@@ -7,6 +7,7 @@
 
 import copy
 import logging
+import time
 import torch
 import torch.nn as nn
 import torch.optim as optim
@@ -47,6 +48,18 @@ def local_training(model, state_dict, prune, train_loader, test_loader, learning
         else:
             resize_model_to_pruned(model, state_dict)
 
+    elif model_type in ("vgg", "vgg11", "vgg13", "vgg16", "vgg19"):
+        if alaarg == 0 and round_num >= 2:
+            global_model = copy.deepcopy(model)
+            global_model.load_state_dict(state_dict)
+            local_initialization(ala, global_model, model)
+            # ALA combina parâmetros; os buffers BatchNorm vêm do estado global.
+            with torch.no_grad():
+                for name, buffer in model.named_buffers():
+                    buffer.copy_(state_dict[name])
+            personalized_acc, _ = evaluate_model(model, test_loader)
+        else:
+            model.load_state_dict(state_dict)
     else:
         # --- LÓGICA ANTIGA PARA CNN MANTIDA INTACTA ---
         local_model = resize_model_to_pruned(model, state_dict)
@@ -118,7 +131,9 @@ def local_training(model, state_dict, prune, train_loader, test_loader, learning
 
         model_dtype = next(model.parameters()).dtype
 
-        for x, y in train_loader:
+        logger.info("Treino local iniciado: %s batches", len(train_loader))
+        progress_time = time.monotonic()
+        for batch_idx, (x, y) in enumerate(train_loader):
             if x.is_floating_point():
                 x = x.to(device, dtype=model_dtype)
             else:
@@ -136,6 +151,10 @@ def local_training(model, state_dict, prune, train_loader, test_loader, learning
             loss = loss_fn(output, y)
             loss.backward()
             optimizer.step()
+            if (batch_idx + 1 == len(train_loader)
+                    or time.monotonic() - progress_time >= 10):
+                logger.info("Treino local: %s/%s batches", batch_idx + 1, len(train_loader))
+                progress_time = time.monotonic()
 
             if sparse_optimizer is not None:
                 sparse_optimizer.step()

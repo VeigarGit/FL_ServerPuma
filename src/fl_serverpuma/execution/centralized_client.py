@@ -5,6 +5,7 @@
 
 """Centralized client round loop."""
 
+import copy
 import socket
 import time
 import sys
@@ -20,6 +21,7 @@ from fl_serverpuma.communication.lhdq import lhdq_encode
 from fl_serverpuma.communication.lhdq import lhdq_decode
 from fl_serverpuma.communication.lhdq import is_lhdq_encoded
 from fl_serverpuma.execution.local_training import local_training
+from fl_serverpuma.algorithms.pruning.vgg import compact_vgg
 from fl_serverpuma.persistence.client_results import save_results
 
 logger = logging.getLogger(__name__)
@@ -37,6 +39,8 @@ def run_centralized(session):
     rs_local_acc = session.rs_local_acc
     rs_train_acc = session.rs_train_acc
 
+    vgg_indices = None
+    completed_rounds = 0
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         connected = False
         for attempt in range(10):
@@ -50,7 +54,7 @@ def run_centralized(session):
         if not connected:
             logger.exception("Connection failed after multiple attempts")
             sys.exit(1)
-        if args.model == 'slm':
+        if args.model in ('slm', 'vgg', 'vgg11', 'vgg13', 'vgg16', 'vgg19'):
             s.settimeout(1800)
         else:
             s.settimeout(120)
@@ -96,8 +100,27 @@ def run_centralized(session):
             client_dequant_time = time.time() - client_dequant_start
             if round_num + 1 >= 2 and prune == 1 and args.model == 'cnn':
                 ammount, _ = recv_data(s)
+            if (round_num + 1 >= 2 and prune == 1
+                    and args.model in ('vgg', 'vgg11', 'vgg13', 'vgg16', 'vgg19')):
+                pruning_info, _ = recv_data(s)
+                if not isinstance(pruning_info, dict) or 'indices' not in pruning_info:
+                    raise ValueError("Metadados de poda VGG ausentes")
+                if vgg_indices is None:
+                    compact_vgg(model, pruning_info['indices'])
+                    vgg_indices = pruning_info['indices']
+                    # Pesos de ALA precisam corresponder à nova dimensão do classificador.
+                    ala.weights = None
+                    ala.start_phase = True
+                elif vgg_indices != pruning_info['indices']:
+                    raise ValueError("Índices VGG mudaram durante a sessão")
             eval_start = time.time()
-            if round_num + 1 >= 2:
+            if args.model in ('vgg', 'vgg11', 'vgg13', 'vgg16', 'vgg19'):
+                # Avalia pesos e buffers globais sem sobrescrever o estado local usado por ALA.
+                global_model = copy.deepcopy(model)
+                global_model.load_state_dict(global_state)
+                test_accuracy, test_loss = evaluate_model(global_model, test_loader)
+                del global_model
+            elif round_num + 1 >= 2:
                 if args.model in ['clip', 'slm']:
                     old_local_weights = {n: p.data.clone() for n, p in model.named_parameters() if p.requires_grad}
                 local = resize_model_to_pruned(model, global_state)
@@ -176,13 +199,25 @@ def run_centralized(session):
                 if args.model == 'slm':
                     round_ack, _ = recv_data(s)
                     if round_ack is None:
-                        break
+                        raise ConnectionError("Servidor desconectou antes de confirmar a rodada")
                 else:
-                    s.recv(3)
+                    round_ack = b''
+                    while len(round_ack) < 3:
+                        chunk = s.recv(3 - len(round_ack))
+                        if not chunk:
+                            raise ConnectionError("Servidor desconectou antes de confirmar a rodada")
+                        round_ack += chunk
+                    if round_ack != b'end':
+                        raise ConnectionError("Confirmação de rodada inválida")
+                completed_rounds += 1
                 logger.info("Ready for next round...")
             except (OSError, BrokenPipeError, ConnectionResetError, socket.timeout) as e:
-                break
+                raise RuntimeError("Treinamento incompleto: falha na comunicação com o servidor") from e
 
+    if completed_rounds != args.rounds:
+        raise RuntimeError(
+            f"Treinamento incompleto: {completed_rounds}/{args.rounds} rodadas confirmadas"
+        )
     save_results(args, rs_global_acc, rs_global_loss, rs_ala_acc, rs_local_acc, rs_train_acc, idx=args.client_idx, argalgo=args.ala)
 
     logger.info("\nTraining completed!")

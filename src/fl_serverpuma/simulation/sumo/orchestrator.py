@@ -97,7 +97,7 @@ def main():
     )
 
     # ── Parametros do Modelo (CNN / CLIP) ─────────────────────────────────
-    parser.add_argument("--model", type=str, default="cnn", choices=["cnn", "clip"], help="Modelo a ser utilizado (default: cnn)")
+    parser.add_argument("--model", type=str, default="cnn", choices=["cnn", "clip", "vgg", "vgg11", "vgg13", "vgg16", "vgg19"], help="Modelo a ser utilizado (default: cnn)")
     parser.add_argument("--config", type=str, default="lora_clip/train_config.yml", help="Caminho do config YAML para o CLIP")
     parser.add_argument("--strategy", type=str, default="lora", choices=["lora", "adalora", "sora_with_schedule", "sora_no_schedule"], help="Estrategia de PEFT")
     parser.add_argument("--rank", type=int, default=8, help="Rank para LoRA/SoRA")

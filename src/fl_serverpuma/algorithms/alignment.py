@@ -1,5 +1,5 @@
 # Responsabilidade: Alinha tensores locais/podados às dimensões globais e constrói máscaras de
-# cobertura para agregação.
+# cobertura para agregação, incluindo coordenadas globais de canais VGG.
 #
 # Principais funções: _align_to_global_structure, _align_with_mask, _get_mask.
 
@@ -119,3 +119,29 @@ def _align_bias(local_val, global_val):
     min_len = min(local_val.shape[0], global_val.shape[0])
     aligned[:min_len] = local_val[:min_len]
     return aligned
+
+
+def _align_indexed_tensor(local_val, global_val, axes):
+    """Reposiciona tensores compactos e cobertura nos índices globais de cada eixo."""
+    if not axes:
+        if local_val.shape != global_val.shape:
+            raise ValueError("Tensor sem índices com shape incompatível")
+        return local_val, torch.ones_like(global_val)
+    if len(axes) > global_val.ndim:
+        raise ValueError("Número de eixos de poda inválido")
+    expected = tuple(len(axis) for axis in axes) + tuple(global_val.shape[len(axes):])
+    if tuple(local_val.shape) != expected:
+        raise ValueError("Shape local incompatível com índices de poda")
+    coordinates = []
+    for axis, positions in enumerate(axes):
+        if (not positions or any(type(i) is not int for i in positions)
+                or positions != sorted(set(positions))
+                or positions[0] < 0 or positions[-1] >= global_val.shape[axis]):
+            raise ValueError("Índices de poda inválidos")
+        coordinates.append(torch.tensor(positions, device=global_val.device, dtype=torch.long))
+    index = torch.meshgrid(*coordinates, indexing='ij')
+    aligned = torch.zeros_like(global_val)
+    coverage = torch.zeros_like(global_val)
+    aligned[index] = local_val
+    coverage[index] = 1
+    return aligned, coverage

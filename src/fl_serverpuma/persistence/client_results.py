@@ -27,6 +27,7 @@ def save_results(args, rs_global_acc, rs_global_loss, rs_ala_acc, rs_local_acc, 
     logger.info(f"Salvando resultados em: {file_path}")
 
     with h5py.File(file_path, 'w') as hf:
+        hf.attrs['max_samples'] = getattr(args, 'max_samples', 0)
         hf.create_dataset('rs_global_acc', data=rs_global_acc)
         hf.create_dataset('rs_global_loss', data=rs_global_loss)
         if rs_ala_acc is not None and len(rs_ala_acc) > 0:

@@ -5,6 +5,7 @@
 """Server command-line arguments."""
 
 import argparse
+import math
 
 def parse_args():
     parser = argparse.ArgumentParser(description='Federated Learning Server')
@@ -24,7 +25,7 @@ def parse_args():
     parser.add_argument('--pm', type=str, default='OPALA', choices=['OPALA', 'SNIP', 'NISP'])
     parser.add_argument('-did', "--device_id", type=str, default="0")
     parser.add_argument('--experiments', type=int, default=1)
-    parser.add_argument('--model', type=str, default="cnn", choices=["cnn", "clip", "slm"])
+    parser.add_argument('--model', type=str, default="cnn", choices=["cnn", "clip", "slm", "vgg", "vgg11", "vgg13", "vgg16", "vgg19"])
     parser.add_argument('--config', type=str, default="lora_clip/train_config.yml")
     parser.add_argument('--prune-freq', type=int, default=0)
 
@@ -47,4 +48,14 @@ def parse_args():
     parser.add_argument('--min-rank', type=int, default=2, help='Rank mínimo permitido por módulo SoRA durante poda iterativa')
     parser.add_argument('--sora-prune', action='store_true', help='Ativa poda iterativa de rank do SoRA (independente do --prune CNN)')
     parser.add_argument('--delta-coding', action='store_true', help='Ativa LHDQ (Low Huffman-coded Delta Quantization) em vez de int8')
-    return parser.parse_args()
+    parser.add_argument('--round-timeout', type=float, default=None,
+                        help='Timeout inicial e piso das rodadas, em segundos')
+    parser.add_argument('--max-samples', type=int, default=0,
+                        help='Teste rápido: limita cada partição em memória (0 = completa)')
+    args = parser.parse_args()
+    if args.max_samples < 0:
+        parser.error('--max-samples deve ser >= 0')
+    if args.round_timeout is not None and (not math.isfinite(args.round_timeout)
+                                           or args.round_timeout <= 0):
+        parser.error('--round-timeout deve ser finito e > 0')
+    return args

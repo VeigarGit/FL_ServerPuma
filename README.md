@@ -86,7 +86,7 @@ uv run python -m fl_serverpuma.simulation.docker.compose --clients 5 --dataset C
 * `--rounds`: Number of training rounds.
 * `--prune`: `1` to enable Adaptive Pruning, `0` to disable.
 * `--ala`: `0` to enable FedALA, `1` to use standard FedAvg. **⚠️ Note: the semantics are inverted — `0` means ON.**
-* `--model`: `cnn` or `clip`.
+* `--model`: `cnn`, `clip`, `slm`, `vgg`, `vgg11`, `vgg13`, `vgg16` or `vgg19`.
 * `--strategy`: `lora`, `sora_with_schedule`, or `sora_no_schedule`.
 
 **2. Build and run the simulation:**
@@ -176,7 +176,7 @@ chmod +x run.sh    # first time only
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `-m`, `--model` | Model type (`cnn` or `clip`) | `cnn` |
+| `-m`, `--model` | Model type (`cnn`, `clip`, `slm`, `vgg`, `vgg11`, `vgg13`, `vgg16` or `vgg19`) | `cnn` |
 | `--strategy` | Strategy (`lora`, `sora_with_schedule`, etc.) | `lora` |
 | `--rank` | LoRA/SoRA rank | `8` |
 | `--config` | Path to YAML config file (required for CLIP) | `lora_clip/train_config.yml` |
@@ -442,3 +442,112 @@ After the simulation completes, performance metrics (Accuracy, Loss, Model Size 
 | First Docker build is very slow | Downloading all Python dependencies | Subsequent builds are cached; only rebuilds if `pyproject.toml` or `uv.lock` change |
 | Port conflict on `9000` | Another service using the port | Change `--port` in server args or stop the conflicting service |
 | Build context is huge (several GB) | `.dockerignore` not filtering `.venv`/data | Ensure `.dockerignore` excludes `.venv/`, `src/dataset/*/data/`, and other large directories |
+
+### VGG
+
+`--model vgg` selects VGG11; `vgg11`, `vgg13`, `vgg16` and `vgg19` select an
+explicit depth. Use the same model and dataset on server and clients. Based on the
+[commented VGG block in PFLlib](https://github.com/TsingZ0/PFLlib/blob/master/system/flcore/trainmodel/models.py),
+with BatchNorm and a 512→512→512→classes classifier, initialized from scratch.
+Unlike that reference, this implementation returns logits for CrossEntropyLoss,
+uses adaptive final pooling, and pads MNIST from 28×28 to 32×32 on the right/bottom.
+Channels/classes are selected from the dataset: MNIST (1/10), Cifar10 (3/10),
+Cifar100 (3/100). The CNN-specific `--dim`, `--in-features` and `--num-classes`
+settings do not override these VGG dimensions.
+
+From `src/system`, in separate terminals, use this short integration check with
+existing MNIST partitions. Stop the old client with Ctrl+C first.
+
+```bash
+# Terminal 1: server
+OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 ../../.venv/bin/python -m fl_serverpuma.execution.server \
+  --model vgg11 --dataset MNIST --device cpu --host 127.0.0.1 --port 9011 \
+  --prune 0 --clients-per-round 1 --rounds 2 --batch-size 16 \
+  --max-samples 64 --round-timeout 600 --exp-name teste_vgg11_curto \
+  --timestamp "$(date +%Y%m%d_%H%M%S)"
+
+# Terminal 2: client
+OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 ../../.venv/bin/python -m fl_serverpuma.execution.client \
+  --model vgg11 --dataset MNIST --device cpu --host 127.0.0.1 --port 9011 \
+  --prune 0 --ala 1 --client-idx 0 --rounds 2 --batch-size 16 \
+  --max-samples 64 --exp-name teste_vgg11_curto \
+  --timestamp "$(date +%Y%m%d_%H%M%S)"
+```
+
+Expect 4 train/test batches, progress messages (`Avaliação: 4/4 batches`,
+`Treino local: 4/4 batches`), `Aggregating 1 updates` in both rounds, and normal
+termination of both processes. Results go to `src/results/teste_vgg11_curto/`.
+`--max-samples` uses the first N samples of each partition in memory; it never
+rewrites the NPZ files. HDF5 outputs record the limit in the `max_samples` attribute. This is an integration check, not a representative accuracy
+experiment. Omit the flag (default 0) to use the complete partitions.
+
+VGG starts with a 1800-second server round timeout by default. `--round-timeout`
+overrides that initial value and establishes a floor for subsequent adaptive
+values. If a worker is still active at the deadline, or a round receives no
+updates, the server closes the connections and aborts with an error instead of
+starting another round on the same socket or reporting success. An aborted run
+does not export a final checkpoint/results. A client doing computation detects
+disconnection at its next communication, not immediately.
+
+Evaluation and CNN/VGG training report their start, progress approximately every
+10 seconds (at batch boundaries), and their final batch. VGG pre-training
+evaluation now loads both the received global parameters and BatchNorm buffers
+without replacing the local model used for personalization.
+
+For `run.sh`, pass `--model vgg --prune 0 --ala 1` explicitly; it also forwards
+`--max-samples` and `--round-timeout`. The Compose and
+SUMO model selectors also accept all VGG names. VGG supports the dedicated
+centralized pruning described below. LoRA/SoRA/PaCA do not
+apply to VGG. `--ala 1` selects FedAvg; `--ala 0` uses the existing ALA implementation.
+VGG loads all global buffers before FedAvg training; with ALA, parameters are
+personalized and BatchNorm buffers are copied from the global state. Floating
+BatchNorm statistics use weighted aggregation; integer batch counters use the
+weighted mean truncated to their original dtype (as in the existing P2P flow).
+LHDQ transmits integer buffers exactly.
+
+### Structural pruning for VGG
+
+For centralized VGG, use `--prune 1 --pm OPALA` on the server and `--prune 1`
+on clients. Use the short test above with these flags and **3 rounds** to exercise
+both the first compact model and a subsequent update. Use a separate experiment
+name such as `teste_vgg11_poda` in both terminals. The first round uses the full
+model; pruning starts in round 2. No additional dependency is required.
+
+The existing adaptive policy determines the per-client rate. The dedicated VGG
+implementation keeps the largest L2-norm output filters/hidden neurons (ties use
+original order), slices the input axes of following layers, and carries BatchNorm
+parameters/statistics with their channels. It retains at least one channel/neuron
+per pruned layer and never removes output classes. The rate is a fraction of
+channels/neurons per layer, not a promised percentage of total bytes or FLOPs.
+
+Indices and rate are fixed per client after round 2. Later rounds extract the
+same subnetwork from the updated global weights. The server retains the full
+architecture and aggregates by original coordinates; weights not covered by any
+client remain unchanged. The client model is compacted in place, and ALA's mixing
+weights are reset once for the new dimensions. Global checkpoints saved by the
+server remain full-size; this does not export a standalone compact checkpoint.
+
+The log reports `VGG cliente ...: poda ...%, estado ... -> ... MB`. Pruned VGG
+adds a metadata dictionary (rate and channel indices) after the pruning flag;
+server and clients must run matching versions. Metadata bytes are included in
+VGG downlink accounting. The CNN message format is unchanged. Quantization int8
+and LHDQ remain available; fixed indices keep delta references consistent.
+
+Only OPALA's existing adaptive rate plus L2 structural selection is integrated
+for VGG. SNIP/NISP are rejected for pruned VGG. Decentralized VGG must use
+`--prune 0`: heterogeneous compact models cannot use the existing P2P mean.
+LoRA/SoRA/PaCA still do not apply to VGG.
+
+Run the focused CPU tests from the project root:
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p test_vgg_pruning.py -v
+```
+
+Validation on 15/12/2026: four focused CPU tests passed, including all four VGG
+depths, rate boundaries and differently shaped/noncontiguous client updates.
+Three-round MNIST smoke runs with 64 samples passed with two int8/FedAvg clients
+(`[2, 2, 2]` aggregated updates) and one LHDQ/FedALA client (`[1, 1, 1]`).
+The observed 20% per-layer pruning reduced tensor storage from 37.23 to 23.88 MiB.
+Dataset hashes were unchanged. These checks do not establish convergence,
+GPU performance, or Docker/SUMO compatibility for pruning.

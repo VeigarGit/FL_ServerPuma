@@ -237,8 +237,8 @@ def lhdq_encode(current_state: dict, previous_state: dict) -> dict:
     for key in current_state:
         current_val = current_state[key]
         
-        if not isinstance(current_val, torch.Tensor):
-            # Valores não-tensoriais (ex: contadores) são passados diretamente
+        if not isinstance(current_val, torch.Tensor) or not current_val.is_floating_point():
+            # Contadores inteiros (BatchNorm) não admitem quantização de deltas.
             encoded['keys'][key] = {'raw': current_val}
             continue
         

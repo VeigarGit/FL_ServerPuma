@@ -14,8 +14,14 @@ from PIL import Image
 
 logger = logging.getLogger(__name__)
 
-def load_data(dataset, client_idx, device, is_train=True, batch_size=32, is_clip=False, is_slm=False, slm_config=None):
+def load_data(dataset, client_idx, device, is_train=True, batch_size=32, is_clip=False, is_slm=False, slm_config=None, max_samples=0):
     train_data = read_client_data(dataset, client_idx, is_train)
+    if max_samples < 0:
+        raise ValueError("max_samples deve ser >= 0")
+    if max_samples:
+        train_data = train_data[:max_samples]
+        logger.warning("TESTE RÁPIDO: cliente %s, %s limitado a %s amostras em memória",
+                       client_idx, "treino" if is_train else "teste", len(train_data))
     X, y = zip(*train_data)
     X = torch.stack(X)
 

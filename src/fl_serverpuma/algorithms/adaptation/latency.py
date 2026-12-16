@@ -48,6 +48,8 @@ def set_threshold(state):
         min_floor = 60.0
         multiplier = 1.5
 
+    min_floor = max(min_floor, getattr(state.args, 'round_timeout', None) or 0.0)
+
     calculated_threshold = max(min_floor, multiplier * mean_time, 1.5 * max_client_time)
 
     # Amortecimento: impede quedas bruscas de timeout entre rodadas

@@ -29,6 +29,7 @@ def save_results(state, i: int):
     file_path = result_path / f"server_{algo}.h5"
 
     with h5py.File(file_path, 'w') as hf:
+        hf.attrs['max_samples'] = getattr(state.args, 'max_samples', 0)
         hf.create_dataset('rs_test_acc', data=state.rs_test_acc)
         hf.create_dataset('rs_test_loss', data=state.rs_test_loss)
         hf.create_dataset('sended_model_Mb', data=state.sended_ammount)

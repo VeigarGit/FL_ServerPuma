@@ -18,6 +18,7 @@ from fl_serverpuma.models.slm.config import resolve_run_modes as resolve_run_mod
 from fl_serverpuma.models.slm.config import build_run_config as build_run_config_slm
 from fl_serverpuma.models.slm.model import build_model as build_model_slm
 from fl_serverpuma.models.cnn import SimpleModel
+from fl_serverpuma.models.vgg import build_vgg
 from fl_serverpuma.models.complexity import LayerComplexityCalculator
 from fl_serverpuma.data.server_data import load_test_data
 
@@ -32,6 +33,11 @@ class ServerState:
 
         # Uso do Structural Pattern Matching (Substituindo a cadeia de IFs)
         match args.model:
+            case "vgg" | "vgg11" | "vgg13" | "vgg16" | "vgg19":
+                if args.prune == 1 and args.pm != "OPALA":
+                    raise ValueError("Poda VGG suporta apenas --pm OPALA (canais por norma L2)")
+                self.global_model = build_vgg(args.model, args.dataset)
+                self.input_size = (1, 1, 28, 28) if args.dataset == "MNIST" else (1, 3, 32, 32)
             case 'cnn':
                 match args.dataset:
                     case 'MNIST':
@@ -170,8 +176,13 @@ class ServerState:
             alpha_list, beta_list = [0], [0]
             logger.info("Cálculo de complexidade ignorado para SLM (forward multimodal complexo).")
         else:
+            is_vgg = args.model in ("vgg", "vgg11", "vgg13", "vgg16", "vgg19")
+            if is_vgg:
+                self.global_model.eval()  # Medição não deve atualizar buffers BatchNorm.
             calculator = LayerComplexityCalculator(self.global_model, self.input_size)
             alpha_list, beta_list = calculator.calculate_alpha_beta()
+            if is_vgg:
+                self.global_model.train()
 
         self.alpha_list = alpha_list
         self.beta_list = beta_list
