@@ -42,6 +42,7 @@ def generate(
     encounters_dir: Path | None = None,
     seed: int = 42,
     dataset_dir: Path | None = None,
+    delta_coding: bool = False,
 ) -> str:
     """Grava o Compose do modo escolhido e retorna seu caminho absoluto.
 
@@ -52,6 +53,8 @@ def generate(
     """
     if mode not in COMPOSE_FILES:
         raise ValueError("mode deve ser 'v2v' ou 'v2i'.")
+    if delta_coding and (mode != "v2v" or model != "cnn"):
+        raise ValueError("Delta Coding requer V2V com CNN.")
     if (
         not client_indices
         or any(type(index) is not int or index < 0 for index in client_indices)
@@ -143,6 +146,8 @@ def generate(
             command.extend(["--dataset-dir", container_dataset])
         if max_epochs > 0:
             command.extend(["--max-epochs", str(max_epochs)])
+        if delta_coding:
+            command.append("--delta-coding")
         service = {
             "build": build,
             "image": "fl-client-image",
@@ -271,11 +276,14 @@ def main() -> None:
     parser.add_argument("--rsu-config", type=Path)
     parser.add_argument("--exchange-timeout", type=float, default=300.0)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--delta-coding", action="store_true", help="Ativa LHDQ no V2V com CNN")
     parser.add_argument("--results-dir", type=Path)
     parser.add_argument("--encounters-dir", type=Path)
     args = parser.parse_args()
     if args.clients < 1:
         parser.error("--clients deve ser positivo.")
+    if args.delta_coding and (args.mode == "v2i" or args.model != "cnn"):
+        parser.error("--delta-coding requer V2V com CNN.")
     modes = COMPOSE_FILES if args.mode == "both" else [args.mode]
     for mode in modes:
         try:
@@ -298,6 +306,7 @@ def main() -> None:
                 rsu_config=args.rsu_config,
                 exchange_timeout=args.exchange_timeout,
                 seed=args.seed,
+                delta_coding=args.delta_coding and mode == "v2v",
                 results_dir=args.results_dir,
                 encounters_dir=args.encounters_dir,
             )

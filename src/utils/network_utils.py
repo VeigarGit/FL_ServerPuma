@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 V2I_PROTOCOL_VERSION = 2
 V2V_PROTOCOL_VERSION = 1
+V2V_DELTA_PROTOCOL_VERSION = 2
 V2I_MESSAGE_TYPES = frozenset({"UPLOAD", "RESULT", "APPLIED", "ERROR", "PING", "PONG"})
 
 
@@ -40,14 +41,18 @@ def make_v2v_message(message_type: str, **fields) -> dict:
     """Envelope V2V versionado; UPLOAD informa amostras, RESULT carrega a média."""
     if {"version", "type"}.intersection(fields):
         raise ValueError("type e version são definidos pelo construtor V2V.")
-    return validate_v2v_message({"version": V2V_PROTOCOL_VERSION, "type": message_type, **fields})
+    version = V2V_DELTA_PROTOCOL_VERSION if "delta" in fields else V2V_PROTOCOL_VERSION
+    return validate_v2v_message({"version": version, "type": message_type, **fields})
 
 
 def validate_v2v_message(message: object, **expected) -> dict:
     """Rejeita uploads antigos e mensagens de outro encontro antes de usar seus pesos."""
     if not isinstance(message, dict):
         raise ValueError("Mensagem V2V deve ser um envelope versionado.")
-    if type(message.get("version")) is not int or message["version"] != V2V_PROTOCOL_VERSION:
+    version = message.get("version")
+    if type(version) is not int or version not in (
+        V2V_PROTOCOL_VERSION, V2V_DELTA_PROTOCOL_VERSION
+    ):
         raise ValueError("Versão V2V não suportada.")
     kind = message.get("type")
     if kind not in ("UPLOAD", "RESULT"):
@@ -57,8 +62,25 @@ def validate_v2v_message(message: object, **expected) -> dict:
     for field, minimum in (("client_id", 0), ("encounter_id", 1)):
         if type(message.get(field)) is not int or message[field] < minimum:
             raise ValueError(f"{field} V2V inválido.")
-    allowed = {"version", "type", "run_id", "client_id", "encounter_id", "weights"}
-    _validate_model_weights(message.get("weights"))
+    allowed = {"version", "type", "run_id", "client_id", "encounter_id"}
+    if version == V2V_DELTA_PROTOCOL_VERSION:
+        from utils.v2v_delta import validate_delta_payload
+
+        allowed.update({"delta", "base_encounter_id", "base_sha256"})
+        base_id = message.get("base_encounter_id")
+        digest = message.get("base_sha256")
+        if type(base_id) is not int or not 0 <= base_id < message["encounter_id"]:
+            raise ValueError("Identificador de referência LHDQ inválido.")
+        if (
+            not isinstance(digest, str)
+            or len(digest) != 64
+            or any(char not in "0123456789abcdef" for char in digest)
+        ):
+            raise ValueError("SHA-256 de referência LHDQ inválido.")
+        validate_delta_payload(message.get("delta"))
+    else:
+        allowed.add("weights")
+        _validate_model_weights(message.get("weights"))
     if kind == "UPLOAD":
         allowed.add("train_samples")
         validate_train_samples(message.get("train_samples"))

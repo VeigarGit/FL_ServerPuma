@@ -362,6 +362,7 @@ sg docker -c "uv run python3 v2v_docker_orchestrator.py \
 | `--radius` | V2V communication radius in meters | `300` |
 | `--min-clients` | Minimum vehicles to form a cluster | `2` |
 | `--min-contact-time` | Minimum ETC (seconds) to trigger encounter | `6.0` |
+| `--delta-coding` | Enable LHDQ compression in both directions (CNN only) | disabled |
 
 **Simulation Control:**
 
@@ -397,6 +398,40 @@ To inspect individual container logs during execution:
 ```bash
 sg docker -c "docker logs -f fl-client-v2v-0"
 ```
+
+### V2V Delta Coding (LHDQ)
+
+The optional `--delta-coding` flag compresses the TCP uploads and the aggregated
+result relative to a shared CNN state. The common seeded initialization is used
+for new groups, and the last completed result is used when all participants
+share it. The aggregator reconstructs floating-point weights before the numerical
+OTA pipeline. It applies the same reconstructed result as the other vehicles.
+If the complete compressed frame is smaller, it is sent using LHDQ. Otherwise,
+the original full-weight frame is sent.
+
+To compare paired CIFAR-10 runs from the repository root, using the prepared
+alpha 0.1 partitions and Docker access:
+
+```bash
+export PYTHONPATH=src
+v2v_args=(--sumo-cfg src/v2v_fl/maps/marambaia_recorte.sumocfg
+    --dataset Cifar10 --dataset-dir src/dataset/Cifar10 --model cnn
+    --total-clients 10 --encounters 30 --max-epochs 30 --seed 36
+    --radius 300 --min-clients 3 --min-contact-time 9 --cooldown 15
+    --warmup 30 --exchange-timeout 400)
+uv run python -m v2v_fl.v2v_docker_orchestrator "${v2v_args[@]}" --run-id cifar10-raw --build
+uv run python -m v2v_fl.v2v_docker_orchestrator "${v2v_args[@]}" --run-id cifar10-lhdq --delta-coding
+uv run python -m v2v_fl.experiment_report \
+    --run-dir src/results/runs/v2v/cifar10-raw \
+    --run-dir src/results/runs/v2v/cifar10-lhdq \
+    --output-dir src/results/comparisons/cifar10-delta --require-complete
+```
+
+Alternatively, set `V2V_DELTA_CODING=1` in `src/v2v_fl/run_simulations.sh`
+and use `BUILD=1` the first time to rebuild the client image.
+Reports include successful application-frame bytes in both directions, LHDQ
+usage, protocol time, reconstruction error and weighted local accuracy.
+The paired comparison checks dataset hashes, configuration and encounter identity.
 
 ## 🚀 Method 4: V2I-OTA Simulation
 

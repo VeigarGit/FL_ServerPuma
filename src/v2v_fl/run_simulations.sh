@@ -36,6 +36,7 @@ V2V_MIN_CLIENTS=3
 V2V_MAX_ENCOUNTERS_PER_PAIR=0
 V2V_MIN_CONTACT_TIME=9
 V2V_EXCHANGE_TIMEOUT=400
+V2V_DELTA_CODING=0              # 1: LHDQ no upload e no resultado V2V.
 
 # Parâmetros específicos do V2I.
 V2I_MIN_CLIENTS=3              # Mínimo de veículos viáveis por encontro na mesma RSU.
@@ -54,6 +55,7 @@ fail() {
 (($# == 0)) || fail "Edite a CONFIGURAÇÃO no arquivo e execute sem argumentos."
 [[ "$MODEL" == cnn ]] || fail "MODEL deve ser cnn: a execução V2I suporta somente CNN."
 [[ "$BUILD" =~ ^[01]$ && "$GUI" =~ ^[01]$ ]] || fail "BUILD e GUI devem ser 0 ou 1."
+[[ "$V2V_DELTA_CODING" =~ ^[01]$ ]] || fail "V2V_DELTA_CODING deve ser 0 ou 1."
 [[ -n "$RUN_ID" ]] || RUN_ID="marambaia-recorte-$(date +%Y%m%d-%H%M%S)-$$"
 [[ "$SUMO_CFG" == /* ]] || SUMO_CFG="$PROJECT_ROOT/$SUMO_CFG"
 [[ "$RSU_CONFIG" == /* ]] || RSU_CONFIG="$PROJECT_ROOT/$RSU_CONFIG"
@@ -117,6 +119,9 @@ v2v_args=(
     --max-encounters-per-pair "$V2V_MAX_ENCOUNTERS_PER_PAIR"
     --min-contact-time "$V2V_MIN_CONTACT_TIME" --exchange-timeout "$V2V_EXCHANGE_TIMEOUT"
 )
+if ((V2V_DELTA_CODING)); then
+    v2v_args+=(--delta-coding)
+fi
 v2i_args=(
     --min-clients "$V2I_MIN_CLIENTS"
     --rsu-config "$RSU_CONFIG" --min-contact-time "$V2I_MIN_CONTACT_TIME"

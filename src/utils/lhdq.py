@@ -85,6 +85,10 @@ def _huffman_unpack(packed_bytes: bytes, total_bits: int, n_elements: int) -> np
     """
     Desempacota bytes Huffman de volta para um array de símbolos {0, 1, 2}.
     """
+    if not n_elements <= total_bits <= 2 * n_elements:
+        raise ValueError("Comprimento Huffman incompatível com o número de símbolos.")
+    if len(packed_bytes) != (total_bits + 7) // 8:
+        raise ValueError("Fluxo Huffman truncado ou excedente.")
     symbols = np.empty(n_elements, dtype=np.int8)
     
     byte_idx = 0
@@ -109,6 +113,8 @@ def _huffman_unpack(packed_bytes: bytes, total_bits: int, n_elements: int) -> np
             symbols[sym_idx] = DECODE_FIRST_BIT_IS_1
         else:
             # Primeiro bit é 0, precisa ler o segundo
+            if bits_read == total_bits:
+                raise ValueError("Símbolo Huffman incompleto.")
             second_bit = (current_byte >> bit_idx) & 1
             bits_read += 1
             bit_idx -= 1
@@ -124,6 +130,8 @@ def _huffman_unpack(packed_bytes: bytes, total_bits: int, n_elements: int) -> np
         
         sym_idx += 1
     
+    if sym_idx != n_elements or bits_read != total_bits:
+        raise ValueError("Quantidade de símbolos Huffman incompatível.")
     return symbols
 
 

@@ -103,13 +103,20 @@ def prepare_run(project_root: Path, mode: str, args) -> tuple[str, Path, Path]:
                 "aggregation": "FedAvg weighted by len(train_loader.dataset), including the "
                 "local V2V coordinator. OTA uses q_i=M*n_i/sum(n) over all M participants; "
                 "final receiver noise std is sqrt(noise_variance)*norm(f)/M.",
-                "ota_diagnostics": "Coordinator/RSU compares the delivered OTA model with the "
+                "ota_diagnostics": "Coordinator/RSU compares the output of the OTA pipeline "
+                "before any V2V result encoding with the "
                 "ideal weighted mean of the same inputs. relative_l2_error="
                 "norm(OTA-ideal)/norm(ideal), concatenating all state_dict tensors in float64; "
                 "null if norm(ideal)=0 (see error_l2_norm). Transmitter gains use H@conj(f); "
                 "effective_model_weight=Re(b*true_gain)/sqrt(weight_variance)/M. "
-                "noise_std describes the final delivered model, ota_noise_std the TX mean "
+                "noise_std describes the final OTA model, ota_noise_std the TX mean "
                 "before the local V2V contribution. Ideal weights are diagnostic only.",
+                "v2v_compression": "Each sender records encoding, raw_bytes (the full-weight "
+                "frame size), frame_bytes (the selected frame size), and fallback_reason. "
+                "The coordinator's result frame is reused once per receiving vehicle. "
+                "Delta encode/decode timings are local CPU seconds. The result relative_l2_error "
+                "measures reconstruction against the output of OTA, with null for zero norm. "
+                "result_sha256 identifies the applied common reference when LHDQ is enabled.",
             },
         },
         directory / "run.json",

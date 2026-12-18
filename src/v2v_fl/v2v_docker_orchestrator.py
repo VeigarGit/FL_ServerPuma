@@ -35,6 +35,7 @@ from utils.model_utils import (  # noqa: E402
     summarize_encounter_metrics,
     write_json_atomic,
 )
+from utils.v2v_delta import select_base_encounter  # noqa: E402
 
 # ── Logging ───────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -521,6 +522,9 @@ def run_orchestrator(args: argparse.Namespace) -> None:
     log.info("=" * 60)
 
     # Cada execução preserva os resultados e sinais das anteriores.
+    delta_coding = getattr(args, "delta_coding", False)
+    if delta_coding and args.model != "cnn":
+        raise ValueError("Delta Coding requer V2V com CNN.")
     run_id, run_dir, encounters_dir = prepare_run(PROJECT_ROOT, "v2v", args)
     log.info("Resultados desta execução: %s", run_dir)
 
@@ -546,10 +550,12 @@ def run_orchestrator(args: argparse.Namespace) -> None:
         encounters_dir=encounters_dir,
         seed=getattr(args, "seed", 42),
         dataset_dir=getattr(args, "dataset_dir", None),
+        delta_coding=delta_coding,
     )
 
     # Contadores e estado da simulacao
     encounter_count = 0  # Encontros viaveis gerados
+    last_completed: dict[int, int] = {}
     rejected_count = 0  # Encontros rejeitados por ETC insuficiente
     event_log: list[V2VEvent] = []  # Log de todos os eventos V2V
     prev_cluster_key: frozenset[str] | None = (
@@ -733,6 +739,10 @@ def run_orchestrator(args: argparse.Namespace) -> None:
                             veh_to_client_idx[v.veh_id]: (v.x, v.y) for v in best_cluster
                         },
                     }
+                    if delta_coding:
+                        encounter_data["delta_base_encounter_id"] = select_base_encounter(
+                            c_indices, last_completed
+                        )
 
                     exchange_start = time.monotonic()
                     # Escrita ATOMICA do JSON (write-to-temp + rename)
@@ -773,6 +783,15 @@ def run_orchestrator(args: argparse.Namespace) -> None:
                             if len(summary["client_metrics"]) == len(c_indices) and all(
                                 r.get("status") == "completed" for r in summary["client_metrics"]
                             ):
+                                if delta_coding:
+                                    digests = {
+                                        r.get("result_sha256") for r in summary["client_metrics"]
+                                    }
+                                    if len(digests) != 1 or None in digests:
+                                        raise RuntimeError("Referências finais V2V divergentes.")
+                                    last_completed.update(
+                                        dict.fromkeys(c_indices, encounter_count)
+                                    )
                                 details["status"] = "completed"
                                 break
                             if time.monotonic() >= deadline:
@@ -1010,7 +1029,10 @@ def main():
     parser.add_argument("--dataset-dir", type=Path, help="Diretório das partições dentro de src/dataset")
     parser.add_argument("--run-id", help="ID da execução; padrão: UUID")
     parser.add_argument("--exchange-timeout", type=float, default=600.0)
+    parser.add_argument("--delta-coding", action="store_true", help="Ativa LHDQ no V2V com CNN")
     args = parser.parse_args()
+    if args.delta_coding and args.model != "cnn":
+        parser.error("--delta-coding requer CNN.")
     if not math.isfinite(args.exchange_timeout) or args.exchange_timeout <= 0:
         parser.error("--exchange-timeout deve ser positivo e finito.")
     try:

@@ -9,7 +9,6 @@ import logging
 import random
 import math
 import json
-import hashlib
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import suppress
@@ -27,13 +26,6 @@ import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import DataLoader
 import h5py
-
-from lora_clip.clip_setup import (
-    load_config, resolve_run_modes, build_run_config, build_model
-)
-
-from lora_clip.clip_setup import build_optimizer
-from lora_clip.sora import get_trainable_state_dict
 
 # --- HACK PERMITIDO: Inserindo a pasta 'src' no path do Python ---
 # Nota: Esta é uma mitigação aceita enquanto o projeto não for
@@ -54,7 +46,6 @@ from utils.network_utils import (  # noqa: E402
     V2IProtocolError,
     prepare_frame,
     prepare_v2i_frame,
-    prepare_v2v_frame,
     record_elapsed,
     recv_data,
     recv_v2i_message,
@@ -65,6 +56,12 @@ from utils.network_utils import (  # noqa: E402
 from utils.fl_math import quantization, dequantization, evaluate_model, set_parameters
 from utils.fl_math import resize_model_to_pruned
 from utils.lhdq import lhdq_encode, lhdq_decode, is_lhdq_encoded
+from utils.v2v_delta import (  # noqa: E402
+    DeltaReference,
+    decode_model_message,
+    prepare_model_frame,
+    state_sha256,
+)
 
 # --- CONFIGURAÇÃO DE OBSERVABILIDADE (LOGGING ENXUTO) ---
 logging.basicConfig(
@@ -839,13 +836,19 @@ def parse_args():
     parser.add_argument('--prune', type=int, default=1, choices=[0, 1], help='Habilitar pruning adaptativo (0=sim, 1=não, default: 1)')
     parser.add_argument('--mode', type=str, default='centralized', choices=['centralized', 'decentralized'])
     parser.add_argument('--max-epochs', type=int, default=0, help='Limite de epocas no modo descentralizado (0 = infinito)')
-    parser.add_argument('--delta-coding', action='store_true', help='Ativa LHDQ (Low Huffman-coded Delta Quantization) em vez de int8')
+    parser.add_argument(
+        "--delta-coding", action="store_true",
+        help="Ativa LHDQ no treinamento centralizado ou V2V com CNN",
+    )
     
     # --- Otimização de Avaliação ---
     parser.add_argument('--skip-post-eval', action='store_true', help='Pula todas as avaliações pós-treino no cliente (local_test_acc e train_acc) para máxima velocidade, mantendo apenas Global Model Test Acc')
     parser.add_argument('--skip-train-eval', action='store_true', help='Pula apenas a avaliação demorada no conjunto de treino pós-treino')
     
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.mode == "decentralized" and args.delta_coding and args.model != "cnn":
+        parser.error("--delta-coding descentralizado requer CNN.")
+    return args
 
 def main():
     args = parse_args()
@@ -902,6 +905,8 @@ def main():
     logger.info("=================================")
     
     # Adoção de Structural Pattern Matching
+    initial_reference = None
+    last_result_reference = None
     match args.model:
         case "cnn":
             # Isolar a inicialização comum preserva o RNG de treino de cada cliente.
@@ -926,14 +931,11 @@ def main():
                         logger.error(f"Dataset inválido: {args.dataset}")
                         sys.exit(1)
             if args.mode == "decentralized":
-                initial_digest = hashlib.sha256()
-                for name, tensor in sorted(model.state_dict().items()):
-                    initial_digest.update(
-                        json.dumps([name, str(tensor.dtype), list(tensor.shape)]).encode("utf-8")
-                    )
-                    initial_tensor = tensor.detach().cpu().contiguous().reshape(-1)
-                    initial_digest.update(initial_tensor.view(torch.uint8).numpy().tobytes())
-                args.initial_model_sha256 = initial_digest.hexdigest()
+                if args.delta_coding:
+                    initial_reference = DeltaReference.capture(0, model.state_dict())
+                    args.initial_model_sha256 = initial_reference.sha256
+                else:
+                    args.initial_model_sha256 = state_sha256(model.state_dict())
                 logger.info(
                     "Client %d: CNN inicial comum | seed=%d | treino=%d | SHA256=%s",
                     args.client_idx,
@@ -943,6 +945,13 @@ def main():
                 )
         case 'clip' | 'slm':
             if args.model == 'clip':
+                from lora_clip.clip_setup import (
+                    build_model,
+                    build_run_config,
+                    load_config,
+                    resolve_run_modes,
+                )
+
                 config = load_config(args.config)
             else:
                 from lora_slm.slm_setup import load_config as load_config_slm
@@ -1455,6 +1464,19 @@ def main():
                     raise ValueError("exchange_timeout V2V deve ser positivo e finito.")
                 exchange_deadline = encounter_started + p2p_timeout
                 cancelled = (encounters_dir / ".simulation_done").exists
+                reference = None
+                if args.delta_coding:
+                    base_id = encounter_data.get("delta_base_encounter_id")
+                    if base_id == 0:
+                        reference = initial_reference
+                    elif (
+                        last_result_reference is not None
+                        and last_result_reference.encounter_id == base_id
+                    ):
+                        reference = last_result_reference
+                    metrics["delta_base_encounter_id"] = base_id
+                if args.delta_coding != ("delta_base_encounter_id" in encounter_data):
+                    raise ValueError("Configuração Delta Coding divergente no encontro V2V.")
                 # Eleição do Aggregator via Medoid
                 from v2v_fl.over_the_air.ota_channel import find_medoid
 
@@ -1503,16 +1525,19 @@ def main():
                 # Os remetentes usam um frame validado/serializado uma única vez.
                 if not is_aggregator:
                     upload_timings = timings.setdefault("upload", {})
+                    upload_frame, _, metrics["upload_compression"] = prepare_model_frame(
+                        "UPLOAD", snapshot, reference,
+                        enabled=args.delta_coding,
+                        run_id=encounter_data["run_id"], client_id=args.client_idx,
+                        encounter_id=enc_id, train_samples=len(train_loader.dataset),
+                        timings=upload_timings,
+                    )
                     snapshot_bytes = send_p2p_model(
                         f"fl-client-v2v-{aggregator_id}",
-                        prepare_v2v_frame(
-                            "UPLOAD", run_id=encounter_data["run_id"],
-                            client_id=args.client_idx, encounter_id=enc_id,
-                            weights=snapshot, train_samples=len(train_loader.dataset),
-                            timings=upload_timings,
-                        ),
+                        upload_frame,
                         deadline=exchange_deadline, cancelled=cancelled, timings=upload_timings,
                     )
+                    del upload_frame
                     metrics["upload_bytes"] += snapshot_bytes
                     rs_p2p_data_sent_mb.append(snapshot_bytes / (1024 * 1024))
                     rs_p2p_data_sent_enc_ids.append(enc_id)
@@ -1526,6 +1551,16 @@ def main():
                     sum(receiver.byte_counts.values())
                 )
                 timings["received_transfers"] = receiver.timings
+                # Reconstrução em CPU na thread principal antes da agregação OTA.
+                # Uma referência divergente invalida o encontro.
+                decoded_states = {
+                    message["client_id"]: decode_model_message(
+                        message, reference, receiver.timings[str(message["client_id"])]
+                    )
+                    for message in received_states
+                }
+                if cancelled() or time.monotonic() >= exchange_deadline:
+                    raise TimeoutError("Prazo V2V esgotado durante a reconstrução.")
 
                 # 3. Consolidação (No Aggregator) ou Atualização (Nos Transmissores)
                 if (is_aggregator and len(received_states) == len(other_clients)) or (
@@ -1543,10 +1578,7 @@ def main():
 
                         aggregation_started = time.monotonic()
                         try:
-                            participant_states = {
-                                upload["client_id"]: upload["weights"]
-                                for upload in received_states
-                            }
+                            participant_states = decoded_states
                             participant_states[args.client_idx] = snapshot
                             train_samples = {
                                 upload["client_id"]: upload["train_samples"]
@@ -1570,6 +1602,16 @@ def main():
 
                         finally:
                             metrics["aggregation_time"] = time.monotonic() - aggregation_started
+                        preparation_timings = timings.setdefault("result_preparation", {})
+                        result_frame, snapshot, result_compression = prepare_model_frame(
+                            "RESULT", snapshot, reference,
+                            enabled=args.delta_coding,
+                            run_id=encounter_data["run_id"], client_id=args.client_idx,
+                            encounter_id=enc_id, timings=preparation_timings,
+                        )
+                        metrics["result_compression"] = result_compression
+                        if cancelled() or time.monotonic() >= exchange_deadline:
+                            raise TimeoutError("Prazo V2V esgotado durante a preparação do resultado.")
                         # Carregar o modelo agregado no PyTorch
                         application_started = time.monotonic()
                         if args.model in ["clip", "slm"]:
@@ -1593,7 +1635,7 @@ def main():
                         )
                         # O Transmissor recebe o modelo já agregado (OTA + local do Aggregator)
                         # e simplesmente o carrega como seu novo modelo local
-                        aggregated_state = received_states[0]["weights"]
+                        aggregated_state = decoded_states[aggregator_id]
                         application_started = time.monotonic()
 
                         if args.model in ["clip", "slm"]:
@@ -1617,13 +1659,6 @@ def main():
                     record_elapsed(timings, "application_time", application_started)
                     metrics["applied"] = True
                     if is_aggregator:
-                        preparation_timings = timings.setdefault("result_preparation", {})
-                        result_frame = prepare_v2v_frame(
-                            "RESULT", run_id=encounter_data["run_id"],
-                            client_id=args.client_idx, encounter_id=enc_id, weights=snapshot,
-                            timings=preparation_timings,
-                        )
-
                         def result_sent(client_id, count, metrics=metrics, enc_id=enc_id):
                             metrics["sent_download_bytes"] += count
                             rs_p2p_data_sent_mb.append(count / (1024 * 1024))
@@ -1640,6 +1675,11 @@ def main():
                         finally:
                             record_elapsed(timings, "result_fanout_time", fanout_started)
                         del result_frame
+                    if args.delta_coding:
+                        next_reference = DeltaReference.capture(enc_id, model.state_dict())
+                        metrics["result_sha256"] = next_reference.sha256
+                    if cancelled() or time.monotonic() >= exchange_deadline:
+                        raise TimeoutError("Prazo V2V esgotado durante a aplicação.")
                     # Nenhuma thread pode manter pesos ou alterar métricas após a aplicação.
                     receiver.close()
                     received_states.clear()
@@ -1647,6 +1687,7 @@ def main():
                         participant_states.clear()
                     else:
                         aggregated_state.clear()
+                    decoded_states.clear()
                     snapshot.clear()
 
                     metrics.update(
@@ -1702,6 +1743,9 @@ def main():
                     write_json_atomic(
                         metrics, encounters_dir / f".done_enc_{enc_id}_client_{args.client_idx}"
                     )
+                    if args.delta_coding:
+                        last_result_reference = next_reference
+                        del next_reference
                     logger.info(
                         f"Client {args.client_idx}: Agregacao concluida. .done_enc enviado."
                     )
