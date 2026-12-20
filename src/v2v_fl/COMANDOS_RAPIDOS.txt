@@ -1,0 +1,146 @@
+COMANDOS RÁPIDOS — EXPERIMENTOS E GRÁFICOS
+Execute os comandos a partir da raiz do projeto.
+
+1. RODAR V2V E DEPOIS V2I
+
+Edite o bloco CONFIGURAÇÃO em src/v2v_fl/run_simulations.sh.
+O runner atual usa 10 clientes, alpha 1,0 e o mapa completo da Marambaia:
+40 encontros no V2V e 40 no V2I.
+Use um RUN_ID novo ou deixe vazio para gerar automaticamente o prefixo.
+O sufixo atual é -alpha1. BUILD=1 reconstrói a imagem só na primeira execução.
+O script valida os encontros no SUMO antes de iniciar o treinamento.
+Detalhes e reprodução do dataset: src/v2v_fl/RECORTE_MARAMBAIA.md.
+
+Mobilidade atual: maps/marambaia_diverso.sumocfg, usando marambaia.net.xml
+inteiro, marambaia_diverso.rou.xml e rsu_config_marambaia_uniforme.json.
+As cinco RSUs estão em cruzamentos dirigíveis de cinco regiões da rede.
+Os dez carros partem em três regiões. Cada veículo recebe um par diferente
+entre cinco regiões e preferências próprias de caminho. As dez combinações
+de destinos são usadas uma vez cada, produzindo conjuntos de ruas distintos.
+Os raios, as velocidades e as regras de encontro foram preservados.
+RUN_ID atual: simu-diverso-01; altere-o antes de repetir uma execução completa.
+
+Para reproduzir as RSUs (seed 36), sem iniciar treinamento:
+
+uv run python src/v2v_fl/maps/randomAntenna.py \
+  --net-file src/v2v_fl/maps/marambaia.net.xml \
+  --n-antennas 5 --radius 1000 --n-antennas-per-antenna 16 \
+  --seed 36 --uniform \
+  --output src/v2v_fl/maps/rsu_config_marambaia_uniforme.json
+
+Para reproduzir somente as rotas (seed 36):
+
+uv run python src/v2v_fl/maps/createTrips.py \
+  --net-file src/v2v_fl/maps/marambaia.net.xml \
+  --output src/v2v_fl/maps/marambaia_diverso.rou.xml \
+  --total-vehicles 10 --total-steps 7200 --encounters 40 \
+  --depart-spread 2 --seed 36 \
+  --start-edges=-40585695#1,-363246392#0,-1254287898 \
+  --via-edges=-40585695#1,-351253025#0,-363246392#0,-40736094,-1254287898 \
+  --via-per-vehicle 2 --route-diversity 1 \
+  --update-sumocfg src/v2v_fl/maps/marambaia_diverso.sumocfg
+
+--via-per-vehicle limita os destinos a um subconjunto próprio por veículo.
+--route-diversity sorteia custos de escolha de ruas por veículo, sem mudar
+velocidades. O valor zero preserva os caminhos de menor tempo anteriores.
+
+Validação: 40 encontros até 3758 s no V2V e 670 s no V2I, com todos os
+clientes e grafos acumulados conectados. Participações por cliente:
+V2V = [13,14,14,10,11,12,18,13,8,9]; V2I = [13,13,13,14,20,11,19,16,11,16].
+A distância média entre pares passou de 766 m para 1806 m, comparando
+117 instantes iguais entre 30 e 1190 s, com os dez carros ativos.
+No cenário anterior, todos visitavam cinco regiões pelos mesmos caminhos
+mínimos: a sobreposição média das ruas era 96%. Agora é 20% (Jaccard dos
+conjuntos de arestas por par de veículos). Nenhum conjunto de ruas é idêntico.
+O cenário anterior completava 40 encontros em 2770 s no V2V e 707 s no V2I.
+Relatórios: src/results/mobility/marambaia-diverso-seed36.json,
+src/results/mobility/marambaia-diverso-routes.json e
+src/results/mobility/marambaia-diverso-dispersion.json.
+Esses números são da mobilidade SUMO, sem Docker nem treinamento. O cenário
+anterior (marambaia_disperso.*, marambaia_encontros.* e RSUs) foi preservado.
+
+bash src/v2v_fl/run_simulations.sh
+
+Relatórios e logs: src/results/comparisons/<prefixo>/.
+O dataset original e os resultados anteriores são preservados.
+
+Se precisar das permissões do grupo Docker, use esta alternativa:
+sg docker -c "bash src/v2v_fl/run_simulations.sh"
+
+2. COMPARAR ACURÁCIA, DADOS POR ENCONTRO E TEMPO DE TROCA
+
+Troque o ID abaixo pela execução que deseja analisar:
+PLOT_RUN_ID="validacao-ofc-4.0"
+
+uv run python src/v2v_fl/plot/plot_v2vXv2i.py \
+  --run-dir "src/results/runs/v2v/$PLOT_RUN_ID" \
+  --run-dir "src/results/runs/v2i/$PLOT_RUN_ID" \
+  --output-dir "src/v2v_fl/plot/$PLOT_RUN_ID"
+
+PDFs gerados: encounter_accuracy.pdf, encounter_data_transfer.pdf e
+encounter_exchange_time.pdf, na pasta src/v2v_fl/plot/<ID>/.
+
+3. GERAR SOMENTE O GRÁFICO DE ACURÁCIA
+
+Use o mesmo PLOT_RUN_ID definido acima:
+
+uv run python src/v2v_fl/plot/plot_v2v_accuracy.py \
+  --run-dir "src/results/runs/v2v/$PLOT_RUN_ID" \
+  --run-dir "src/results/runs/v2i/$PLOT_RUN_ID" \
+  --output-dir "src/v2v_fl/plot/$PLOT_RUN_ID"
+
+VARIAÇÕES OPCIONAIS
+- Acurácia ponderada pelas amostras de teste: acrescente --accuracy weighted.
+- Tempo incluindo avaliação e persistência: acrescente --time-metric total_time
+  ao comando do item 2. O padrão inclui protocolo, agregação e espera.
+- Para preservar versões diferentes dos PDFs, escolha outro --output-dir.
+
+4. MAPA DAS ROTAS PLANEJADAS E COBERTURA DAS RSUs
+
+uv run python src/v2v_fl/plot/plot_map_routes.py \
+  --sumo-cfg src/v2v_fl/maps/marambaia_diverso.sumocfg \
+  --rsu-config src/v2v_fl/maps/rsu_config_marambaia_uniforme.json
+
+Gera somente PDFs: map_routes_all.pdf e map_routes_<veículo>.pdf.
+A saída é criada em src/v2v_fl/plot/cenario-plot-seedX/<data-hora>/,
+usando a seed de geração gravada nos arquivos de rotas (36 no recorte atual).
+A subpasta usa data/hora de America/Sao_Paulo, incluindo microssegundos,
+para preservar PDFs anteriores, inclusive ao alterar as RSUs ou a apresentação.
+Representa as rotas completas do XML e os raios do JSON, sem executar a simulação.
+
+5. ACURÁCIA PÓS-AGREGAÇÃO VERSUS TEMPO ACUMULADO DA SIMULAÇÃO
+
+uv run python src/v2v_fl/plot/plot_accuracy_vs_time.py \
+  --run-dir src/results/runs/v2v/new-simu-time-alpha01 \
+  --run-dir src/results/runs/v2i/new-simu-time-alpha01 \
+  --output-dir src/v2v_fl/plot/new-simu-time-alpha01
+
+Gera encounter_accuracy_vs_time.pdf, com uma linha por execução (V2V e V2I).
+X = soma acumulada de total_time de todos os encontros, em ordem de ID,
+separadamente para cada execução; Y = média simples da acurácia pós-agregação
+dos veículos (%) no respectivo encontro, sem acumular as acurácias.
+total_time inclui avaliação e persistência. Todos os encontros precisam ter
+total_time válido. Avaliações ausentes deixam lacunas, preservando sua duração na soma.
+Opção: --accuracy weighted pondera a acurácia pelas quantidades de amostras de teste.
+Repita --run-dir para comparar execuções; --output-dir é obrigatório.
+A pasta é criada automaticamente, sem subpastas por data/hora. Reexecutar na
+mesma pasta substitui somente encounter_accuracy_vs_time.pdf.
+
+6. TABELA DE HIPERPARÂMETROS DA SIMULAÇÃO
+
+uv run python src/v2v_fl/plot/plot_simulation_hyperparameters.py \
+  --run-dir src/results/runs/v2v/simu-diverso-2-alpha1 \
+  --run-dir src/results/runs/v2i/simu-diverso-2-alpha1 \
+  --output-dir src/v2v_fl/plot/simu-diverso-2-alpha1
+
+Gera somente simulation_hyperparameters.pdf, com uma coluna por execução.
+Estilo LaTeX/booktabs: fonte serifada, fundo branco e três linhas horizontais,
+sem cores nem grade vertical. A geração não exige uma instalação do LaTeX.
+Use um único --run-dir para uma tabela individual. A pasta é criada
+automaticamente e o PDF de mesmo nome é substituído ao reexecutar.
+Inclui treinamento, dataset, clientes, encontros, mobilidade, TCP e OTA.
+Os parâmetros registrados vêm de run.json e dos eventos da execução.
+As notas informam o uso de padrões atuais para valores de treino/TCP não
+registrados e a leitura do arquivo atual de configuração das RSUs.
+O batch do gerador de partições não é usado como batch de treinamento.
+Fontes e hashes ficam nos metadados do PDF. Não executa SUMO, Docker ou treino.
