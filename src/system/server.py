@@ -414,6 +414,66 @@ class FederatedLearningServer(PumaEngineMixin, ServerAlignmentMixin, ServerDataM
             return "none"
         return mode
 
+    def _resolve_sora_prune_freq(self) -> int:
+        """Resolve a frequência efetiva de poda iterativa SoRA (0 = desativada)."""
+        args = getattr(self, "args", None)
+        if getattr(args, "model", None) not in ("clip", "slm", "lfm", "d1"):
+            return 0
+        if "sora" not in str(getattr(args, "strategy", "")):
+            return 0
+        prune_freq = int(getattr(args, "prune_freq", 0) or 0)
+        if prune_freq > 0:
+            return prune_freq
+        if getattr(args, "sora_prune", False):
+            return max(1, int(getattr(args, "rounds", 1)) // 2)
+        return 0
+
+    def _should_run_sora_prune(self, round_id: int) -> bool:
+        """Indica se a poda iterativa SoRA deve executar ao fim da rodada round_id (1-based)."""
+        eff_freq = self._resolve_sora_prune_freq()
+        if eff_freq <= 0:
+            return False
+        total_rounds = int(getattr(self.args, "rounds", 1))
+        if round_id >= total_rounds:
+            return False
+        return (round_id % eff_freq) == 0
+
+    def _apply_sora_pruning(self, aggregated_state: dict, round_id: int) -> tuple[dict, float]:
+        """Executa poda estrutural SoRA fiel ao limiar |gate| <= threshold e min_rank."""
+        logger.info(f"--- SERVER: Iniciando Poda Iterativa do SoRA (Round {round_id}) ---")
+        sora_prune_start = time.time()
+        threshold = float(getattr(self.args, "sora_threshold", 1e-4))
+        min_rank = int(getattr(self.args, "min_rank", 2))
+        logger.info(f"   SoRA threshold: {threshold:.6g} | min_rank: {min_rank}")
+
+        if self.args.model in ("slm", "lfm", "d1"):
+            from peft_common.sora_utils import (
+                reduce_sora_state_dict_rank as reduce_sora_state_dict_rank_peft,
+            )
+
+            prune_fn = reduce_sora_state_dict_rank_peft
+        else:
+            prune_fn = reduce_sora_state_dict_rank
+
+        pruned_state, before, after, ranks_info = prune_fn(
+            aggregated_state,
+            threshold=threshold,
+            min_rank=min_rank,
+        )
+        elapsed = time.time() - sora_prune_start
+
+        if before > 0:
+            reduction = (1 - after / before) * 100
+            logger.info(
+                f"   SoRA Params: {before:,} -> {after:,} ({reduction:.2f}% reduzido) "
+                f"em {elapsed:.2f}s"
+            )
+            if after < before:
+                for info in ranks_info[:5]:
+                    logger.info(f"   - {info}")
+            return pruned_state, elapsed
+        return aggregated_state, elapsed
+
     def aggregate_models(self, model_list, global_model, client_weights=None, client_ids=None):
         agg_state = global_model.copy()
         
@@ -1123,6 +1183,14 @@ class FederatedLearningServer(PumaEngineMixin, ServerAlignmentMixin, ServerDataM
             else:
                 mode = getattr(self.args, "layer_agg_mode", "anchored")
                 logger.info(f"Agregação heterogênea por camada: {mode}")
+        eff_sora_freq = self._resolve_sora_prune_freq()
+        if eff_sora_freq > 0:
+            sora_thr = float(getattr(self.args, "sora_threshold", 1e-4))
+            sora_min_r = int(getattr(self.args, "min_rank", 2))
+            logger.info(
+                f"Poda iterativa SoRA: freq={eff_sora_freq}, threshold={sora_thr:.6g}, "
+                f"min_rank={sora_min_r} (última rodada bloqueada)"
+            )
         logger.info("=======================================")
         
         if self.args.timeout is not None:
@@ -1276,48 +1344,15 @@ class FederatedLearningServer(PumaEngineMixin, ServerAlignmentMixin, ServerDataM
                         safe_client_updates, self.global_state, safe_client_weights, contributing_ids,
                     )
                     
-                    if self.args.model in ['clip', 'slm', 'lfm', 'd1'] and 'sora' in self.args.strategy and self.args.prune_freq > 0:
-                        # Verifica se a rodada atual é múltipla da frequência desejada
-                        # Poda permanece ativa durante todas as rodadas (sem congelamento na reta final)
-                        if (round_num + 1) % self.args.prune_freq == 0:
-                            logger.info(f"--- SERVER: Iniciando Poda Iterativa do SoRA (Round {round_num + 1}) ---")
-                            
-                            sora_prune_start = time.time()
-                            # Threshold adaptativo: sobe progressivamente ao longo das rodadas (commit b946cf6)
-                            # 1x → 10x (1e-3 → 1e-2)
-                            progress = (round_num + 1) / self.args.rounds  # 0.0 → 1.0
-                            decay_factor = 1.0 + progress * 9.0  # 1x → 10x
-                            adaptive_threshold = 1e-3 * decay_factor
-                            logger.info(f"   Adaptive threshold: {adaptive_threshold:.6f} (progress={progress:.2f})")
-                            
-                            if self.args.model in ['slm', 'lfm', 'd1']:
-                                from peft_common.sora_utils import reduce_sora_state_dict_rank as reduce_sora_state_dict_rank_slm
-                                prune_fn = reduce_sora_state_dict_rank_slm
-                            else:
-                                prune_fn = reduce_sora_state_dict_rank
-
-                            pruned_state, before, after, ranks_info = prune_fn(
-                                aggregated_state,
-                                threshold=adaptive_threshold,
-                                min_rank=self.args.min_rank
+                    if self._should_run_sora_prune(round_id):
+                        aggregated_state, sora_prune_time = self._apply_sora_pruning(
+                            aggregated_state, round_id
+                        )
+                        round_pruning_time += sora_prune_time
+                        if self.args.model not in ("d1", "lfm") and not self.qlora:
+                            self.global_model = resize_model_to_pruned(
+                                self.global_model, aggregated_state
                             )
-                            
-                            sora_prune_time = time.time() - sora_prune_start
-                            round_pruning_time += sora_prune_time
-                            
-                            if before > 0:
-                                reduction = (1 - after/before) * 100
-                                logger.info(f"   SoRA Params: {before:,} -> {after:,} ({reduction:.2f}% reduzido) em {sora_prune_time:.2f}s")
-                                if after < before:
-                                    for info in ranks_info[:5]: # Mostra apenas as 5 primeiras para não poluir
-                                        logger.info(f"   - {info}")
-                                
-                                # Atualiza o estado agregado com as matrizes reduzidas
-                                aggregated_state = pruned_state
-                                
-                                # Redimensiona o modelo global localmente no servidor quando não for feito logo abaixo
-                                if self.args.model not in ('d1', 'lfm') and not self.qlora:
-                                    self.global_model = resize_model_to_pruned(self.global_model, aggregated_state)
                     
                     with self.lock:
                         self.global_state = aggregated_state
@@ -1655,6 +1690,15 @@ def parse_args():
     parser.add_argument('--adaptive-rank-max', type=int, default=8, help='Rank máximo para o rank adaptativo')
     parser.add_argument('--min-rank', type=int, default=2, help='Rank mínimo permitido por módulo SoRA durante poda iterativa')
     parser.add_argument('--sora-prune', action='store_true', help='Ativa poda iterativa de rank do SoRA (independente do --prune CNN)')
+    parser.add_argument(
+        '--sora-threshold',
+        type=float,
+        default=1e-4,
+        help=(
+            'Limiar |gate| <= threshold para poda estrutural SoRA '
+            '(default: 1e-4, fiel ao SoRA original)'
+        ),
+    )
     parser.add_argument('--delta-coding', action='store_true', help='Ativa LHDQ (Low Huffman-coded Delta Quantization) em vez de int8')
     parser.add_argument('--adaptive-paca-cooldown', type=int, default=2, help='Número de rodadas de cooldown entre reduções consecutivas de PaCA (default: 2)')
     parser.add_argument('--adaptive-rank-cooldown', type=int, default=3, help='Número de rodadas de cooldown para reduções de Rank (default: 3)')

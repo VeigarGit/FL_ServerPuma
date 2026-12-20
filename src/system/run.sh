@@ -70,6 +70,8 @@ USE_CPU=0
 PRUNE=1
 PRUNE_FREQ=0
 SORA_PRUNE=0
+SORA_THRESHOLD=""
+MIN_RANK=""
 
 # ALA
 ALA=1
@@ -167,8 +169,10 @@ Opções de Dispositivo:
 
 Opções de Pruning:
   --prune <0|1>               Habilitar pruning (padrão: 1)
-  --prune-freq <n>            Frequência de pruning (padrão: 1)
+  --prune-freq <n>            Frequência de pruning (padrão: 0; com --sora-prune sem --prune-freq usa metade das rodadas)
   --sora-prune                Habilitar pruning SoRA
+  --sora-threshold <v>        Limiar |gate| <= v para poda SoRA (padrão servidor: 1e-4)
+  --min-rank <n>              Rank mínimo por módulo na poda SoRA (padrão servidor: 2)
 
 Opções de ALA:
   --ala <0|1>                 0=FedALA, 1=FedAvg (padrão: 1)
@@ -278,6 +282,8 @@ while [ $# -gt 0 ]; do
         --prune) PRUNE="$2"; shift 2 ;;
         --prune-freq) PRUNE_FREQ="$2"; shift 2 ;;
         --sora-prune) SORA_PRUNE=1; shift 1 ;;
+        --sora-threshold) SORA_THRESHOLD="$2"; shift 2 ;;
+        --min-rank) MIN_RANK="$2"; shift 2 ;;
 
         # ALA
         --ala) ALA="$2"; shift 2 ;;
@@ -634,6 +640,12 @@ for RUN in $(seq $START_RUN $END_RUN); do
     fi
     if [ "$SORA_PRUNE" -eq 1 ]; then
         SERVER_CMD="$SERVER_CMD --sora-prune"
+    fi
+    if [ -n "$SORA_THRESHOLD" ]; then
+        SERVER_CMD="$SERVER_CMD --sora-threshold $SORA_THRESHOLD"
+    fi
+    if [ -n "$MIN_RANK" ]; then
+        SERVER_CMD="$SERVER_CMD --min-rank $MIN_RANK"
     fi
     if [ "$DELTA_CODING" -eq 1 ]; then
         SERVER_CMD="$SERVER_CMD --delta-coding"

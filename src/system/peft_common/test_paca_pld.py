@@ -620,6 +620,115 @@ def test_layer_aggregation_modes() -> None:
     assert torch.allclose(agg_bf16[key_l5].float(), torch.ones(4, 8) * 4.0, atol=1e-2)
 
 
+def test_sora_pruning_policy_and_post_prune_sync() -> None:
+    from peft_common.sora import SoRAWrappedLinear
+    from utils.fl_math import resize_model_to_pruned
+
+    srv = object.__new__(FederatedLearningServer)
+
+    # 1. Bloqueio na última rodada + coerência de --sora-prune e --prune-freq
+    srv.args = SimpleNamespace(
+        model="d1",
+        strategy="sora_with_schedule",
+        rounds=20,
+        prune_freq=2,
+        sora_prune=True,
+        sora_threshold=1e-4,
+        min_rank=2,
+    )
+    assert srv._resolve_sora_prune_freq() == 2
+    assert srv._should_run_sora_prune(18) is True
+    assert srv._should_run_sora_prune(20) is False
+
+    srv.args = SimpleNamespace(
+        model="d1",
+        strategy="sora_with_schedule",
+        rounds=10,
+        prune_freq=5,
+        sora_prune=False,
+        sora_threshold=1e-4,
+        min_rank=2,
+    )
+    assert srv._resolve_sora_prune_freq() == 5
+    assert srv._should_run_sora_prune(5) is True
+    assert srv._should_run_sora_prune(10) is False
+
+    srv.args.prune_freq = 0
+    assert srv._resolve_sora_prune_freq() == 0
+    assert srv._should_run_sora_prune(5) is False
+
+    srv.args.sora_prune = True
+    srv.args.rounds = 20
+    assert srv._resolve_sora_prune_freq() == 10
+    assert srv._should_run_sora_prune(10) is True
+    assert srv._should_run_sora_prune(20) is False
+
+    srv.args.strategy = "lora"
+    assert srv._resolve_sora_prune_freq() == 0
+    assert srv._should_run_sora_prune(10) is False
+
+    srv.args.strategy = "sora_with_schedule"
+    srv.args.model = "cnn"
+    assert srv._resolve_sora_prune_freq() == 0
+    assert srv._should_run_sora_prune(10) is False
+
+    # 2. Limiar 1e-4 preserva dimensões ativas (0.005, 0.008) e remove só <= 1e-4
+    srv.args = SimpleNamespace(
+        model="d1",
+        strategy="sora_with_schedule",
+        rounds=20,
+        prune_freq=10,
+        sora_prune=True,
+        sora_threshold=1e-4,
+        min_rank=2,
+    )
+    torch.manual_seed(7)
+    base_lin = nn.Linear(16, 16, bias=False, dtype=torch.bfloat16)
+    wrapped = SoRAWrappedLinear(base_lin, r=8, lora_alpha=16, adapter_dtype=torch.bfloat16)
+    with torch.no_grad():
+        wrapped.sora.lora_B.normal_(0.0, 0.02)
+        wrapped.sora.gate.copy_(
+            torch.tensor([[0.0, 5e-5, 0.005, 0.008, 0.02, 0.05, 0.08, 0.1]], dtype=torch.bfloat16)
+        )
+    prev_state = {k: v.detach().clone() for k, v in wrapped.state_dict().items() if "sora." in k}
+    pruned_state, _ = srv._apply_sora_pruning(prev_state, round_id=10)
+    assert pruned_state["sora.lora_A"].shape == (6, 16)
+    assert pruned_state["sora.lora_B"].shape == (16, 6)
+    assert pruned_state["sora.gate"].shape == (1, 6)
+    assert torch.allclose(
+        pruned_state["sora.gate"].float(),
+        torch.tensor([[0.005, 0.008, 0.02, 0.05, 0.08, 0.1]]),
+        atol=1e-3,
+    )
+
+    # 3. Respeito a min_rank=2 quando todos os gates estão zerados
+    zero_state = {k: v.clone() for k, v in prev_state.items()}
+    zero_state["sora.gate"] = torch.zeros(1, 8, dtype=torch.bfloat16)
+    zero_pruned, _ = srv._apply_sora_pruning(zero_state, round_id=10)
+    assert zero_pruned["sora.lora_A"].shape == (2, 16)
+    assert zero_pruned["sora.lora_B"].shape == (16, 2)
+    assert zero_pruned["sora.gate"].shape == (1, 2)
+
+    # 4. Round-trip LHDQ pós-poda (fallback raw por shape) + resize_model_to_pruned
+    enc, ref = lhdq_encode(pruned_state, prev_state, return_reference=True)
+    assert "raw" in enc["keys"]["sora.lora_A"]
+    assert "raw" in enc["keys"]["sora.lora_B"]
+    assert "raw" in enc["keys"]["sora.gate"]
+    dec = lhdq_decode(enc, prev_state)
+    for k in pruned_state:
+        assert torch.equal(dec[k], ref[k])
+
+    resize_model_to_pruned(wrapped, dec)
+    assert wrapped.sora.lora_A.shape == (6, 16)
+    assert wrapped.sora.lora_B.shape == (16, 6)
+    assert wrapped.sora.gate.shape == (1, 6)
+    assert wrapped.sora.r == 6
+    assert wrapped.sora.scaling == 2.0
+    assert wrapped.sora.lora_A.dtype == torch.bfloat16
+    out = wrapped(torch.randn(2, 16, dtype=torch.bfloat16))
+    assert out.shape == (2, 16)
+
+
 def main() -> int:
     tests = [
         test_progressive_layer_dropper_schedule,
@@ -632,6 +741,7 @@ def main() -> int:
         test_lhdq_gate_preservation_and_quantization_invariants,
         test_ala_lora_frozen_shape_sync_after_pruning,
         test_layer_aggregation_modes,
+        test_sora_pruning_policy_and_post_prune_sync,
     ]
     for fn in tests:
         print(f"[RUN] {fn.__name__} ...", flush=True)
