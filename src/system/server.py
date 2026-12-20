@@ -396,6 +396,24 @@ class FederatedLearningServer(PumaEngineMixin, ServerAlignmentMixin, ServerDataM
         from lora_d1.d1_setup import get_d1_state_dict
         return get_d1_state_dict(self.global_model, trainable_only=trainable_only)
 
+    def _resolve_layer_agg_mode(self, total_active: int) -> str:
+        """Resolve o modo de agregação heterogênea por camada sob PaCA/PLD."""
+        args = getattr(self, "args", None)
+        has_hetero_layers = bool(
+            getattr(self, "total_encoder_layers", 0) > 0
+            and (getattr(args, "adaptive_paca", False) or getattr(args, "pld", False))
+            and hasattr(self, "clients_info")
+            and total_active >= 2
+        )
+        if not has_hetero_layers:
+            return "none"
+        if getattr(args, "no_layer_quorum", False):
+            return "none"
+        mode = getattr(args, "layer_agg_mode", "anchored")
+        if mode == "quorum" and total_active < 4:
+            return "none"
+        return mode
+
     def aggregate_models(self, model_list, global_model, client_weights=None, client_ids=None):
         agg_state = global_model.copy()
         
@@ -417,12 +435,40 @@ class FederatedLearningServer(PumaEngineMixin, ServerAlignmentMixin, ServerDataM
             active_cids = client_ids
         total_active = len(active_cids)
 
-        use_layer_quorum = bool(
-            getattr(getattr(self, "args", None), "adaptive_paca", False)
-            and getattr(self, "total_encoder_layers", 0) > 0
-            and total_active >= 4
-            and hasattr(self, "clients_info")
-        )
+        layer_agg_mode = self._resolve_layer_agg_mode(total_active)
+        use_layer_quorum = layer_agg_mode == "quorum"
+        use_anchored = layer_agg_mode == "anchored"
+
+        if use_anchored:
+            observed_weights = {
+                cid: float(w) for cid, w in zip(client_ids, client_weights, strict=False) if w > 0
+            }
+            for cid in active_cids:
+                if cid in observed_weights:
+                    continue
+                info = self.clients_info.get(cid, {})
+                ds_size = info.get("dataset_size", 0)
+                if (
+                    info.get("data") is not None
+                    and isinstance(ds_size, (int, float))
+                    and ds_size > 0
+                ):
+                    observed_weights[cid] = float(ds_size)
+            mean_obs_weight = (
+                sum(observed_weights.values()) / len(observed_weights)
+                if observed_weights
+                else 1.0
+            )
+            total_global_weight = sum(
+                observed_weights.get(cid, mean_obs_weight) for cid in active_cids
+            )
+            if total_global_weight <= 0:
+                total_global_weight = total_weight
+            effective_weights = [w / total_global_weight for w in client_weights]
+            alpha_values = []
+        else:
+            effective_weights = normalized_weights
+
         if use_layer_quorum:
             from peft_common.pld import extract_layer_idx
 
@@ -473,7 +519,7 @@ class FederatedLearningServer(PumaEngineMixin, ServerAlignmentMixin, ServerDataM
                             local_val, global_val, key, model_state, client_ids[idx]
                         )
                         
-                        weight = normalized_weights[idx]
+                        weight = effective_weights[idx]
                         
                         if weighted_sum is None:
                             # Acumula em fp32 quando os tensores são 16 bits (ex.: adaptadores QLoRA bf16)
@@ -490,8 +536,28 @@ class FederatedLearningServer(PumaEngineMixin, ServerAlignmentMixin, ServerDataM
                 continue
 
             if weighted_sum is not None and total_weight_for_key > 0:
-                agg_state[key] = (weighted_sum / total_weight_for_key).to(out_dtype)
+                if use_anchored:
+                    alpha_values.append(total_weight_for_key)
+                    if total_weight_for_key >= 1.0 - 1e-9:
+                        agg_state[key] = (weighted_sum / total_weight_for_key).to(out_dtype)
+                    else:
+                        anchor_weight = 1.0 - total_weight_for_key
+                        global_tensor = (
+                            global_val
+                            if isinstance(global_val, torch.Tensor)
+                            else torch.tensor(global_val)
+                        ).to(device=weighted_sum.device, dtype=weighted_sum.dtype)
+                        agg_state[key] = (anchor_weight * global_tensor + weighted_sum).to(
+                            out_dtype
+                        )
+                else:
+                    agg_state[key] = (weighted_sum / total_weight_for_key).to(out_dtype)
         
+        if use_anchored and alpha_values:
+            logger.info(
+                f"Agregação ancorada (Δ=0): α_min={min(alpha_values):.3f}, "
+                f"α_max={max(alpha_values):.3f} ({len(model_list)}/{total_active} clientes)"
+            )
         if use_layer_quorum and skipped_layers:
             logger.info(
                 f"Quórum de agregação PaCA: preservando camadas {sorted(skipped_layers)} sem quórum "
@@ -1051,6 +1117,12 @@ class FederatedLearningServer(PumaEngineMixin, ServerAlignmentMixin, ServerDataM
         logger.info(f"Dataset: {self.args.dataset}")
         logger.info(f"Clients per round: {self.args.clients_per_round}")
         logger.info(f"Total rounds: {self.args.rounds}")
+        if getattr(self.args, "adaptive_paca", False) or getattr(self.args, "pld", False):
+            if getattr(self.args, "no_layer_quorum", False):
+                logger.info("Agregação heterogênea por camada: none (--no-layer-quorum)")
+            else:
+                mode = getattr(self.args, "layer_agg_mode", "anchored")
+                logger.info(f"Agregação heterogênea por camada: {mode}")
         logger.info("=======================================")
         
         if self.args.timeout is not None:
@@ -1560,6 +1632,22 @@ def parse_args():
     parser.add_argument('--rank', type=int, default=8, help='Rank para o SoRA/LoRA')
     parser.add_argument('--paca', type=int, default=12, help='Número de camadas do modelo base para injetar adaptadores (PaCA)')
     parser.add_argument('--adaptive-paca', action='store_true', help='Ativa PaCA dinâmico: servidor ajusta automaticamente o número de camadas por cliente baseado em latência')
+    parser.add_argument(
+        '--layer-agg-mode',
+        type=str,
+        default='anchored',
+        choices=['anchored', 'quorum', 'none'],
+        help=(
+            "Modo de agregação heterogênea por camada sob PaCA/PLD: "
+            "anchored (FedAvg ancorado no global, Δ=0 para camadas congeladas/ausentes), "
+            "quorum (quórum binário 50%/35%) ou none (média simples sobre quem enviou)"
+        ),
+    )
+    parser.add_argument(
+        '--no-layer-quorum',
+        action='store_true',
+        help='Alias legado para --layer-agg-mode none (desativa quórum/ancoragem)',
+    )
     parser.add_argument('--adaptive-paca-min', type=int, default=2, help='Número mínimo de camadas que o PaCA adaptativo pode alcançar (default: 2)')
     parser.add_argument('--annealing-ratio', type=float, default=0.82, help='Fração de rodadas a partir da qual congela busca e poda estrutural (default: 0.82)')
     parser.add_argument('--adaptive-rank', action='store_true', help='Ativa rank adaptativo: servidor ajusta automaticamente o rank por cliente baseado em γ^c')

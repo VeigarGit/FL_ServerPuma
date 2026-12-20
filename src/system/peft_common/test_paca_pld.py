@@ -452,6 +452,72 @@ def test_ala_lora_frozen_shape_sync_after_pruning() -> None:
     assert local_m.sora.lora_B.shape == (8, 5)
 
 
+def test_layer_aggregation_modes() -> None:
+    srv = object.__new__(FederatedLearningServer)
+    srv.total_encoder_layers = 24
+    srv.client_masks = {}
+    srv.clients_info = {cid: {"active": True, "current_paca": 24} for cid in range(16)}
+
+    key = "model.layers.0.sora.lora_A"
+    global_state = {key: torch.zeros(4, 8)}
+    u0 = {key: torch.ones(4, 8) * 2.0}
+    u1 = {key: torch.ones(4, 8) * 4.0}
+
+    # 1. quorum: 2/16 clientes preservam estado global (0.0)
+    srv.args = SimpleNamespace(
+        adaptive_paca=True, layer_agg_mode="quorum", no_layer_quorum=False, device="cpu"
+    )
+    agg_quorum = srv.aggregate_models([u0, u1], global_state, [1.0, 1.0], [0, 1])
+    assert torch.allclose(agg_quorum[key], torch.zeros(4, 8))
+
+    # 2. none (e alias legado --no-layer-quorum): média sobre quem enviou (3.0)
+    srv.args = SimpleNamespace(
+        adaptive_paca=True, layer_agg_mode="none", no_layer_quorum=False, device="cpu"
+    )
+    agg_none = srv.aggregate_models([u0, u1], global_state, [1.0, 1.0], [0, 1])
+    assert torch.allclose(agg_none[key], torch.ones(4, 8) * 3.0)
+
+    srv.args = SimpleNamespace(
+        adaptive_paca=True, layer_agg_mode="anchored", no_layer_quorum=True, device="cpu"
+    )
+    agg_legacy = srv.aggregate_models([u0, u1], global_state, [1.0, 1.0], [0, 1])
+    assert torch.allclose(agg_legacy[key], torch.ones(4, 8) * 3.0)
+
+    # 3. anchored (Rodada 1, 14 não observados): (14/16)*0 + (1/16)*2 + (1/16)*4 = 0.375
+    srv.args = SimpleNamespace(
+        adaptive_paca=True, layer_agg_mode="anchored", no_layer_quorum=False, device="cpu"
+    )
+    agg_anchored_r1 = srv.aggregate_models([u0, u1], global_state, [100.0, 100.0], [0, 1])
+    assert torch.allclose(agg_anchored_r1[key], torch.ones(4, 8) * 0.375)
+
+    # 4. anchored (16/16 clientes): coincide com FedAvg exato
+    all_updates = [{key: torch.ones(4, 8) * float(i + 1)} for i in range(16)]
+    agg_full = srv.aggregate_models(all_updates, global_state, [100.0] * 16, list(range(16)))
+    assert torch.allclose(agg_full[key], torch.ones(4, 8) * 8.5)
+
+    # 5. anchored (dataset_size heterogêneo observado): cliente 0 com 1000/2500 -> 4.0
+    srv.clients_info = {
+        0: {"active": True, "current_paca": 24, "data": 1000, "dataset_size": 1000.0},
+        **{
+            cid: {"active": True, "current_paca": 15, "data": 100, "dataset_size": 100.0}
+            for cid in range(1, 16)
+        },
+    }
+    key_l5 = "model.layers.5.sora.lora_A"
+    g_hetero = {key_l5: torch.zeros(4, 8)}
+    updates_hetero = [{key_l5: torch.ones(4, 8) * 10.0}] + [{} for _ in range(15)]
+    weights_hetero = [1000.0] + [100.0] * 15
+    agg_hetero = srv.aggregate_models(updates_hetero, g_hetero, weights_hetero, list(range(16)))
+    assert torch.allclose(agg_hetero[key_l5], torch.ones(4, 8) * 4.0)
+
+    # 6. anchored preserva dtype bfloat16
+    g_bf16 = {key_l5: torch.zeros(4, 8, dtype=torch.bfloat16)}
+    u_bf16 = [{key_l5: torch.ones(4, 8, dtype=torch.bfloat16) * 10.0}] + [{} for _ in range(15)]
+    agg_bf16 = srv.aggregate_models(u_bf16, g_bf16, weights_hetero, list(range(16)))
+    assert agg_bf16[key_l5].dtype == torch.bfloat16
+    assert torch.allclose(agg_bf16[key_l5].float(), torch.ones(4, 8) * 4.0, atol=1e-2)
+
+
 def main() -> int:
     tests = [
         test_progressive_layer_dropper_schedule,
@@ -462,6 +528,7 @@ def main() -> int:
         test_puma_panic_reversal_and_timeout_rescue_respect_safe_cap,
         test_lhdq_round_trip_with_pld_and_paca,
         test_ala_lora_frozen_shape_sync_after_pruning,
+        test_layer_aggregation_modes,
     ]
     for fn in tests:
         print(f"[RUN] {fn.__name__} ...", flush=True)

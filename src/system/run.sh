@@ -85,6 +85,8 @@ TEST_CLIENT_IDX=0
 PACA=12
 CUSTOM_PACA=0
 ADAPTIVE_PACA=0
+NO_LAYER_QUORUM=0
+LAYER_AGG_MODE=""
 RANDOM_PACA=0
 PACA_MIN=1
 PACA_MAX=12
@@ -180,6 +182,8 @@ Opções de Arquitetura (CNN):
 Opções de PaCA:
   --paca <n>                  Valor fixo de PaCA (padrão: 12)
   --adaptive-paca             Habilitar PaCA adaptativo no servidor
+  --no-layer-quorum           Desativar quórum de agregação por camada do PaCA
+  --layer-agg-mode <modo>     Agregação heterogênea por camada: anchored, quorum ou none
   --random-paca               PaCA aleatório por cliente (entre --paca-min e --paca-max)
   --paca-min <n>              PaCA mínimo para modo aleatório (padrão: 1)
   --paca-max <n>              PaCA máximo para modo aleatório (padrão: 12)
@@ -287,6 +291,8 @@ while [ $# -gt 0 ]; do
         # PaCA
         --paca) PACA="$2"; CUSTOM_PACA=1; shift 2 ;;
         --adaptive-paca) ADAPTIVE_PACA=1; shift 1 ;;
+        --no-layer-quorum) NO_LAYER_QUORUM=1; shift 1 ;;
+        --layer-agg-mode) LAYER_AGG_MODE="$2"; shift 2 ;;
         --adaptive-paca-min) ADAPTIVE_PACA_MIN="$2"; shift 2 ;;
         --adaptive-paca-cooldown) ADAPTIVE_PACA_COOLDOWN="$2"; shift 2 ;;
         --annealing-ratio) ANNEALING_RATIO="$2"; shift 2 ;;
@@ -610,6 +616,12 @@ for RUN in $(seq $START_RUN $END_RUN); do
         if [ -n "$ADAPTIVE_PACA_COOLDOWN" ]; then
             SERVER_CMD="$SERVER_CMD --adaptive-paca-cooldown $ADAPTIVE_PACA_COOLDOWN"
         fi
+    fi
+    if [ "$NO_LAYER_QUORUM" -eq 1 ]; then
+        SERVER_CMD="$SERVER_CMD --no-layer-quorum"
+    fi
+    if [ -n "$LAYER_AGG_MODE" ]; then
+        SERVER_CMD="$SERVER_CMD --layer-agg-mode $LAYER_AGG_MODE"
     fi
     if [ -n "$ANNEALING_RATIO" ]; then
         SERVER_CMD="$SERVER_CMD --annealing-ratio $ANNEALING_RATIO"
