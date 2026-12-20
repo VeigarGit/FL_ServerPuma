@@ -419,6 +419,108 @@ def test_lhdq_round_trip_with_pld_and_paca() -> None:
     assert "raw" not in enc3["keys"][k0]
     dec3 = lhdq_decode(enc3, cli_prev_recv)
     assert torch.allclose(dec3[k0], ref3[k0], atol=1e-4)
+    assert torch.equal(dec3[k0], ref3[k0])
+    assert torch.equal(dec3[k5], ref3[k5])
+
+
+def test_lhdq_gate_preservation_and_quantization_invariants() -> None:
+    # 1. Preservação exata de sora.gate em bf16 sem afetar gate_proj.sora.lora_A
+    gate_key = "model.layers.0.sora.gate"
+    gate_proj_key = "model.layers.0.mlp.gate_proj.sora.lora_A"
+    tiny_key = "model.layers.0.tiny_bias"
+
+    prev_gate = torch.full((1, 8), 0.1, dtype=torch.bfloat16)
+    curr_gate = torch.tensor(
+        [[0.0, 0.0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06]], dtype=torch.bfloat16
+    )
+    prev_gp = torch.randn(8, 32, dtype=torch.bfloat16)
+    curr_gp = prev_gp + 0.02 * torch.randn(8, 32, dtype=torch.bfloat16)
+    prev_tiny = torch.zeros(16, dtype=torch.bfloat16)
+    curr_tiny = torch.linspace(-0.05, 0.05, 16, dtype=torch.bfloat16)
+
+    prev = {gate_key: prev_gate, gate_proj_key: prev_gp, tiny_key: prev_tiny}
+    curr = {gate_key: curr_gate, gate_proj_key: curr_gp, tiny_key: curr_tiny}
+    enc, ref = lhdq_encode(curr, prev, return_reference=True)
+    dec = lhdq_decode(enc, prev)
+
+    assert "raw" in enc["keys"][gate_key]
+    assert "raw" in enc["keys"][tiny_key]
+    assert "raw" not in enc["keys"][gate_proj_key]
+    assert dec[gate_key].dtype == torch.bfloat16
+    assert torch.equal(dec[gate_key], curr_gate)
+    assert torch.equal(ref[gate_key], curr_gate)
+    assert torch.equal(dec[tiny_key], curr_tiny)
+    assert torch.equal(dec[gate_proj_key], ref[gate_proj_key])
+
+    # Clones em fallback raw não devem compartilhar armazenamento mutável com curr
+    curr_gate.zero_()
+    assert not torch.equal(ref[gate_key], curr_gate)
+
+    # 2. Ausência de inversão de sinal quando todos os deltas são negativos (mu < 0)
+    neg_key = "model.layers.0.sora.lora_A"
+    prev_neg = torch.full((16, 16), 0.1, dtype=torch.float32)
+    curr_neg = torch.linspace(0.0, 0.06, 256, dtype=torch.float32).reshape(16, 16)
+    enc_neg, ref_neg = lhdq_encode({neg_key: curr_neg}, {neg_key: prev_neg}, return_reference=True)
+    dec_neg = lhdq_decode(enc_neg, {neg_key: prev_neg})[neg_key]
+    assert "raw" not in enc_neg["keys"][neg_key]
+    assert torch.equal(dec_neg, ref_neg[neg_key])
+    rec_delta = dec_neg - prev_neg
+    true_delta = curr_neg - prev_neg
+    assert (rec_delta <= 0.0).all(), f"Delta reconstruído positivo: {rec_delta.max().item()}"
+    assert rec_delta.reshape(-1)[0] < rec_delta.reshape(-1)[-1]
+    assert abs(rec_delta.mean().item() - true_delta.mean().item()) < 1e-3
+
+    # 3. Preservação de deslocamento uniforme (sigma == 0, mu != 0)
+    prev_uni = torch.full((16, 16), 0.1, dtype=torch.float32)
+    curr_uni = torch.full((16, 16), 0.05, dtype=torch.float32)
+    enc_uni, ref_uni = lhdq_encode({neg_key: curr_uni}, {neg_key: prev_uni}, return_reference=True)
+    dec_uni = lhdq_decode(enc_uni, {neg_key: prev_uni})[neg_key]
+    assert "raw" not in enc_uni["keys"][neg_key]
+    assert torch.equal(dec_uni, ref_uni[neg_key])
+    assert torch.allclose(dec_uni, curr_uni, atol=1e-3)
+
+    # 4. Empates de quantis (>= 33% empatados no mínimo, no máximo ou na maioria)
+    prev_tie = torch.zeros(16, 16, dtype=torch.float32)
+    d_min_tie = torch.cat([torch.full((128,), -0.10), torch.linspace(0.01, 0.05, 128)]).reshape(
+        16, 16
+    )
+    enc_mt = lhdq_encode({neg_key: d_min_tie}, {neg_key: prev_tie})
+    dec_mt = lhdq_decode(enc_mt, {neg_key: prev_tie})[neg_key]
+    assert (dec_mt.reshape(-1)[:128] < d_min_tie.mean()).all()
+    assert dec_mt.reshape(-1)[:128].mean() < dec_mt.reshape(-1)[128:].mean()
+
+    d_max_tie = torch.cat([torch.linspace(-0.05, -0.01, 128), torch.full((128,), 0.10)]).reshape(
+        16, 16
+    )
+    enc_xt = lhdq_encode({neg_key: d_max_tie}, {neg_key: prev_tie})
+    dec_xt = lhdq_decode(enc_xt, {neg_key: prev_tie})[neg_key]
+    assert (dec_xt.reshape(-1)[128:] > d_max_tie.mean()).all()
+    assert dec_xt.reshape(-1)[:128].mean() < dec_xt.reshape(-1)[128:].mean()
+
+    d_maj_tie = torch.cat([torch.full((64,), -0.10), torch.zeros(192)]).reshape(16, 16)
+    enc_mj = lhdq_encode({neg_key: d_maj_tie}, {neg_key: prev_tie})
+    dec_mj = lhdq_decode(enc_mj, {neg_key: prev_tie})[neg_key]
+    assert dec_mj.reshape(-1)[:64].max() < dec_mj.reshape(-1)[64:].min()
+
+    # 5. Round-trip PaCA + PLD preservando gate exato com keep_missing=True
+    k0_gate = "layers.0.sora.gate"
+    k5_a = "layers.5.sora.lora_A"
+    s1 = {k0_gate: torch.full((1, 8), 0.1, dtype=torch.bfloat16), k5_a: torch.randn(8, 16)}
+    srv_cache = {k: v.clone() for k, v in s1.items()}
+    cli_cache = {k: v.clone() for k, v in s1.items()}
+    s2 = {k5_a: s1[k5_a] + 0.04 * torch.randn(8, 16)}
+    enc2, ref2 = lhdq_encode(s2, srv_cache, return_reference=True)
+    srv_cache = {**srv_cache, **ref2}
+    dec2 = lhdq_decode(enc2, cli_cache)
+    cli_cache = {**cli_cache, **{k: v.clone() for k, v in dec2.items()}}
+    s3_gate = torch.tensor([[0.0, 0.0, 0.0, 0.02, 0.05, 0.08, 0.1, 0.12]], dtype=torch.bfloat16)
+    s3 = {k0_gate: s3_gate, k5_a: ref2[k5_a] + 0.02 * torch.randn(8, 16)}
+    enc3, ref3 = lhdq_encode(s3, srv_cache, return_reference=True)
+    dec3 = lhdq_decode(enc3, cli_cache)
+    assert "raw" in enc3["keys"][k0_gate]
+    assert "raw" not in enc3["keys"][k5_a]
+    assert torch.equal(dec3[k0_gate], s3_gate)
+    assert torch.equal(dec3[k5_a], ref3[k5_a])
 
 
 def test_ala_lora_frozen_shape_sync_after_pruning() -> None:
@@ -527,6 +629,7 @@ def main() -> int:
         test_puma_adaptive_paca_clamping_and_aggregation,
         test_puma_panic_reversal_and_timeout_rescue_respect_safe_cap,
         test_lhdq_round_trip_with_pld_and_paca,
+        test_lhdq_gate_preservation_and_quantization_invariants,
         test_ala_lora_frozen_shape_sync_after_pruning,
         test_layer_aggregation_modes,
     ]

@@ -43,6 +43,14 @@ DECODE_FIRST_BIT_IS_1 = 1   # → símbolo 0
 DECODE_SECOND_BIT_IS_1 = 0  # → símbolo -1
 DECODE_SECOND_BIT_IS_0 = 2  # → símbolo +1
 
+# Tensores minúsculos ou gates do SoRA são enviados em raw para preservar zeros exatos.
+LHDQ_MIN_ELEMENTS = 64
+
+
+def _should_send_raw(key: str, tensor: torch.Tensor) -> bool:
+    """Evita quantização ternária lossy em tensores minúsculos ou gates do SoRA."""
+    return tensor.numel() <= LHDQ_MIN_ELEMENTS or key == "gate" or key.endswith(".gate")
+
 
 def _huffman_pack(symbols: np.ndarray) -> tuple:
     """
@@ -118,74 +126,92 @@ def _huffman_unpack(packed_bytes: bytes, total_bits: int, n_elements: int) -> np
 
 def _quantize_delta_3level(delta: torch.Tensor) -> tuple:
     """
-    Quantiza um tensor delta em 3 níveis baseado em percentis reais (quantiles).
-    Garante que a distribuição será dividida em terços independentemente 
-    do formato (normal, cauda longa, concentrada, etc.).
-    
+    Quantiza um tensor delta em 3 níveis baseado em percentis reais (quantiles),
+    centrado em mu para evitar inversão de sinal quando mu != 0.
+
     Returns:
-        (symbols, mu, sigma) — o p_delta é recalculado pelo receptor.
+        (symbols, mu, sigma) — o passo de reconstrução é recalculado pelo receptor.
     """
     delta_flat = delta.float().flatten()
-    
+
     mu = delta_flat.mean().item()
+    if not math.isfinite(mu):
+        mu = 0.0
     sigma = delta_flat.std().item() if delta_flat.numel() > 1 else 0.0
 
     if not math.isfinite(sigma) or sigma < 1e-10:
         n = delta_flat.numel()
         symbols = np.ones(n, dtype=np.int8)
-        return symbols, mu, sigma
-    
+        return symbols, mu, 0.0
+
     # Usa percentis reais para definir os limites de cada terço
-    probs = torch.tensor([0.3333, 0.6667], device=delta_flat.device)
+    probs = torch.tensor([1.0 / 3.0, 2.0 / 3.0], device=delta_flat.device)
     quantiles = torch.quantile(delta_flat, probs)
     lower_bound = quantiles[0].item()
     upper_bound = quantiles[1].item()
-    
-    # Previne limites idênticos em distribuições extremamente concentradas
-    if lower_bound >= upper_bound:
-        lower_bound = mu - 1e-8
-        upper_bound = mu + 1e-8
-        
+
+    if lower_bound < upper_bound:
+        low_mask = delta_flat < lower_bound
+        if not low_mask.any():
+            low_mask = delta_flat <= lower_bound
+        high_mask = delta_flat > upper_bound
+        if not high_mask.any():
+            high_mask = delta_flat >= upper_bound
+        high_mask = high_mask & ~low_mask
+    else:
+        low_mask = delta_flat < lower_bound
+        high_mask = delta_flat > upper_bound
+
     # Computa símbolos diretamente na GPU (muito mais rápido e transfere 4x menos dados)
     symbols_pt = torch.ones_like(delta_flat, dtype=torch.uint8)
-    symbols_pt[delta_flat < lower_bound] = 0
-    symbols_pt[delta_flat > upper_bound] = 2
-    
+    symbols_pt[low_mask] = 0
+    symbols_pt[high_mask] = 2
+
     # Transfere apenas o array uint8 final para a CPU
     symbols = symbols_pt.cpu().numpy()
-        
+
     return symbols, mu, sigma
+
+
+def _compute_step(sigma: float) -> float:
+    """
+    Calcula o passo não-negativo de reconstrução em torno de mu:
+        step = 0.88 * max(sigma, 0.0) * sqrt(2)
+
+    Garante monotonicidade (mu - step <= mu <= mu + step) mesmo quando mu < 0.
+    """
+    return 0.88 * max(float(sigma), 0.0) * math.sqrt(2)
 
 
 def _compute_p_delta(mu: float, sigma: float) -> float:
     """
-    Calcula o valor de reconstrução p_delta conforme a literatura LHDQ:
-        p_delta = mu + 0.88 * sigma * sqrt(2)
-    
-    Este valor divide a PDF normal em 3 terços equiprováveis.
+    Calcula o nível superior (mu + step) conforme a parametrização LHDQ.
+    Mantido por compatibilidade; a reconstrução usa _compute_step(sigma).
     """
-    return mu + 0.88 * sigma * math.sqrt(2)
+    return float(mu) + _compute_step(sigma)
 
 
-def _dequantize_3level(symbols: np.ndarray, mu: float, sigma: float, 
-                        shape: tuple, device, dtype) -> torch.Tensor:
+def _dequantize_3level(
+    symbols: np.ndarray, mu: float, sigma: float, shape: tuple, device, dtype
+) -> torch.Tensor:
     """
-    Reconstrói o tensor delta a partir dos símbolos quantizados.
-    
-    O p_delta é recalculado a partir de μ e σ (recebidos em float16).
-    Mapeamento: 0 → -p_delta,  1 → 0,  2 → +p_delta
+    Reconstrói o tensor delta a partir dos símbolos quantizados centrados em mu.
+
+    Mapeamento: 0 → mu - step,  1 → mu,  2 → mu + step (com step >= 0).
     """
-    p_delta = _compute_p_delta(mu, sigma)
-    
-    # Transfere os símbolos (uint8) para a GPU antes de mapear
+    step = _compute_step(sigma)
+    mu_val = float(mu)
+
+    # Transfere os símbolos para a GPU antes de mapear
     symbols_pt = torch.from_numpy(symbols).to(device=device)
-    
-    # Cria o tensor final diretamente na GPU
-    delta_values = torch.zeros(len(symbols), device=device, dtype=dtype)
-    delta_values[symbols_pt == 0] = -p_delta
-    delta_values[symbols_pt == 2] = +p_delta
-    
-    return delta_values.reshape(shape)
+
+    # Reconstrói em float32 para preservar precisão antes do cast final para dtype
+    delta_values = torch.full((len(symbols),), mu_val, device=device, dtype=torch.float32)
+    if step > 0.0:
+        delta_values[symbols_pt == 0] = mu_val - step
+        delta_values[symbols_pt == 2] = mu_val + step
+
+    return delta_values.to(dtype=dtype).reshape(shape)
 
 
 def lhdq_encode(
@@ -227,6 +253,7 @@ def lhdq_encode(
 
     total_original_bytes = 0
     total_compressed_bytes = 0
+    total_quantized_elements = 0
 
     for key in current_state:
         current_val = current_state[key]
@@ -240,9 +267,13 @@ def lhdq_encode(
 
         prev_val = previous_state.get(key)
 
-        if prev_val is None or prev_val.shape != current_val.shape:
-            # Chave nova ou shape mudou (ex: rank adaptativo) — fallback para raw
-            encoded['keys'][key] = {'raw': current_val}
+        if (
+            prev_val is None
+            or prev_val.shape != current_val.shape
+            or _should_send_raw(key, current_val)
+        ):
+            # Chave nova, shape alterado, tensor minúsculo ou gate SoRA → fallback raw
+            encoded['keys'][key] = {'raw': current_val.clone()}
             if reference is not None:
                 reference[key] = current_val.clone()
             continue
@@ -255,7 +286,7 @@ def lhdq_encode(
 
         # Quantiza μ e σ em float16 conforme a literatura (16 bits cada)
         mu_f16 = torch.tensor(mu, dtype=torch.float16).item()
-        sigma_f16 = torch.tensor(sigma, dtype=torch.float16).item()
+        sigma_f16 = max(0.0, float(torch.tensor(sigma, dtype=torch.float16).item()))
 
         # Empacota com Huffman
         packed_bytes, total_bits = _huffman_pack(symbols)
@@ -265,6 +296,7 @@ def lhdq_encode(
         compressed_bytes = len(packed_bytes) + 4  # +4 bytes para mu/sigma (2 × float16)
         total_original_bytes += original_bytes
         total_compressed_bytes += compressed_bytes
+        total_quantized_elements += current_val.numel()
 
         encoded['keys'][key] = {
             'packed': packed_bytes,
@@ -289,13 +321,12 @@ def lhdq_encode(
 
     if total_original_bytes > 0:
         ratio = total_compressed_bytes / total_original_bytes
-        bpp = (total_compressed_bytes * 8) / max(1, sum(
-            current_state[k].numel() for k in current_state
-            if isinstance(current_state[k], torch.Tensor) and k in previous_state
-        ))
-        logger.info(f"LHDQ encode: {total_original_bytes/1024/1024:.2f} MB → "
-                     f"{total_compressed_bytes/1024/1024:.2f} MB "
-                     f"(ratio={ratio:.3f}, ~{bpp:.2f} bits/param)")
+        bpp = (total_compressed_bytes * 8) / max(1, total_quantized_elements)
+        logger.info(
+            f"LHDQ encode: {total_original_bytes/1024/1024:.2f} MB → "
+            f"{total_compressed_bytes/1024/1024:.2f} MB "
+            f"(ratio={ratio:.3f}, ~{bpp:.2f} bits/param)"
+        )
 
     return (encoded, reference) if return_reference else encoded
 
