@@ -1,0 +1,43 @@
+{
+  "map_file": "marambaia.net.xml",
+  "seed": 36,
+  "n_rsus": 5,
+  "rsus": [
+    {
+      "id": "rsu_0",
+      "x": 1771.38,
+      "y": 2073.68,
+      "radius": 1000.0,
+      "n_antennas": 16
+    },
+    {
+      "id": "rsu_1",
+      "x": 2615.28,
+      "y": 3419.65,
+      "radius": 1000.0,
+      "n_antennas": 16
+    },
+    {
+      "id": "rsu_2",
+      "x": 3862.53,
+      "y": 2017.01,
+      "radius": 1000.0,
+      "n_antennas": 16
+    },
+    {
+      "id": "rsu_3",
+      "x": 5377.16,
+      "y": 2517.17,
+      "radius": 1000.0,
+      "n_antennas": 16
+    },
+    {
+      "id": "rsu_4",
+      "x": 6302.4,
+      "y": 3623.22,
+      "radius": 1000.0,
+      "n_antennas": 16
+    }
+  ],
+  "placement": "uniform_road_junctions"
+}
