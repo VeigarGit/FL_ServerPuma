@@ -105,7 +105,9 @@ def prepare_run(project_root: Path, mode: str, args) -> tuple[str, Path, Path]:
                 "final receiver noise std is sqrt(noise_variance)*norm(f)/M.",
                 "ota_diagnostics": "Coordinator/RSU compares the output of the OTA pipeline "
                 "before any V2V result encoding with the "
-                "ideal weighted mean of the same inputs. relative_l2_error="
+                "ideal weighted mean of the same inputs (including quantized uplink deltas). "
+                "For delta OTA, aggregation_domain=delta and the reference is added once; "
+                "delta_relative_l2_error uses the ideal delta norm. relative_l2_error="
                 "norm(OTA-ideal)/norm(ideal), concatenating all state_dict tensors in float64; "
                 "null if norm(ideal)=0 (see error_l2_norm). Transmitter gains use H@conj(f); "
                 "effective_model_weight=Re(b*true_gain)/sqrt(weight_variance)/M. "

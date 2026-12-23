@@ -23,7 +23,8 @@ def weighted(records, field):
 
 def compression_summary(records, direction):
     """Conta cada frame no remetente, inclusive as cópias do fan-out."""
-    raw_bytes = actual_bytes = frames = compressed_frames = 0
+    raw_bytes = actual_bytes = frames = compressed_frames = smaller_frames = 0
+    encodings = Counter()
     fallbacks = Counter()
     for record in records:
         info = record.get(f"{direction}_compression")
@@ -34,13 +35,19 @@ def compression_summary(records, direction):
         frames += count
         raw_bytes += count * info["raw_bytes"]
         actual_bytes += sent
+        encodings[info["encoding"]] += count
+        if info["frame_bytes"] < info["raw_bytes"]:
+            smaller_frames += count
         if info["encoding"] == "lhdq":
             compressed_frames += count
-        else:
+        elif info["encoding"] == "raw":
             fallbacks[info["fallback_reason"]] += count
     return {
         "frames": frames,
         "lhdq_frames": compressed_frames,
+        "ternary_delta_frames": encodings["ternary_delta"],
+        "compressed_percent": 100 * smaller_frames / frames if frames else None,
+        "encodings": dict(encodings),
         "raw_equivalent_bytes": raw_bytes,
         "actual_bytes": actual_bytes if frames else None,
         "saving_percent": (1 - actual_bytes / raw_bytes) * 100 if raw_bytes else None,
@@ -101,6 +108,12 @@ def summarize_run(directory: Path) -> dict:
             "accuracy_after_weighted": weighted(current, "accuracy_after"),
             "majority_class_baseline_weighted": weighted(current, "majority_class_baseline"),
             "ota_relative_l2_error": (event.get("ota_diagnostics") or {}).get("relative_l2_error"),
+            "ota_aggregation_domain": (event.get("ota_diagnostics") or {}).get(
+                "aggregation_domain", "weights"
+            ),
+            "ota_delta_relative_l2_error": (event.get("ota_diagnostics") or {}).get(
+                "delta_relative_l2_error"
+            ),
             "upload_bytes": event.get("upload_bytes"),
             "download_bytes": event.get("download_bytes"),
             "protocol_time": event.get("protocol_time"),
@@ -119,13 +132,14 @@ def summarize_run(directory: Path) -> dict:
     # IDs e opções de inicialização do processo não alteram a configuração experimental.
     comparison_parameters = {
         key: value for key, value in metadata["parameters"].items()
-        if key not in {"run_id", "build", "gui", "warmup", "delta_coding"}
+        if key not in {"run_id", "build", "gui", "warmup", "delta_coding", "delta_scheme"}
     }
     return {
         "run_id": metadata["run_id"], "mode": mode,
         "alpha": info.get("config", {}).get("alpha"), "dataset_directory": str(dataset_dir),
         "expected_encounters": metadata["parameters"]["encounters"],
         "delta_coding": bool(metadata["parameters"].get("delta_coding", False)),
+        "delta_scheme": metadata["parameters"].get("delta_scheme"),
         "comparison_parameters": comparison_parameters,
         "dataset_sha256": info.get("sha256"),
         **contact_summary(events, total),
@@ -237,7 +251,7 @@ def main():
               f"participação={run['participation']}")
     lines.extend([
         "", "## Comunicação V2V", "",
-        "| Execução | LHDQ | Upload (MiB) | Resultado (MiB) | LHDQ upload (%) | "
+        "| Execução | Delta Coding | Upload (MiB) | Resultado (MiB) | Upload comprimido (%) | "
         "LHDQ resultado (%) | Erro L2 mediano do resultado | Tempo de protocolo (s) |",
         "|---|---|---:|---:|---:|---:|---:|---:|",
     ])
@@ -249,7 +263,7 @@ def main():
             f"| {run['run_id']} | {'sim' if run['delta_coding'] else 'não'} | "
             f"{fmt(upload / 2**20 if upload is not None else None)} | "
             f"{fmt(download / 2**20 if download is not None else None)} | "
-            f"{fmt(run['upload_compression']['lhdq_percent'])} | "
+            f"{fmt(run['upload_compression']['compressed_percent'])} | "
             f"{fmt(run['result_compression']['lhdq_percent'])} | "
             f"{fmt(run['result_delta_relative_l2_error_median'])} | "
             f"{fmt(run['protocol_time_total'])} |"
