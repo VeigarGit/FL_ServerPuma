@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 V2I_PROTOCOL_VERSION = 2
 V2V_PROTOCOL_VERSION = 1
 V2V_DELTA_PROTOCOL_VERSION = 2
+V2V_OTA_DELTA_PROTOCOL_VERSION = 3
 V2I_MESSAGE_TYPES = frozenset({"UPLOAD", "RESULT", "APPLIED", "ERROR", "PING", "PONG"})
 
 
@@ -41,7 +42,11 @@ def make_v2v_message(message_type: str, **fields) -> dict:
     """Envelope V2V versionado; UPLOAD informa amostras, RESULT carrega a média."""
     if {"version", "type"}.intersection(fields):
         raise ValueError("type e version são definidos pelo construtor V2V.")
-    version = V2V_DELTA_PROTOCOL_VERSION if "delta" in fields else V2V_PROTOCOL_VERSION
+    version = V2V_PROTOCOL_VERSION
+    if "ota_delta" in fields:
+        version = V2V_OTA_DELTA_PROTOCOL_VERSION
+    elif "delta" in fields:
+        version = V2V_DELTA_PROTOCOL_VERSION
     return validate_v2v_message({"version": version, "type": message_type, **fields})
 
 
@@ -51,7 +56,7 @@ def validate_v2v_message(message: object, **expected) -> dict:
         raise ValueError("Mensagem V2V deve ser um envelope versionado.")
     version = message.get("version")
     if type(version) is not int or version not in (
-        V2V_PROTOCOL_VERSION, V2V_DELTA_PROTOCOL_VERSION
+        V2V_PROTOCOL_VERSION, V2V_DELTA_PROTOCOL_VERSION, V2V_OTA_DELTA_PROTOCOL_VERSION
     ):
         raise ValueError("Versão V2V não suportada.")
     kind = message.get("type")
@@ -63,10 +68,11 @@ def validate_v2v_message(message: object, **expected) -> dict:
         if type(message.get(field)) is not int or message[field] < minimum:
             raise ValueError(f"{field} V2V inválido.")
     allowed = {"version", "type", "run_id", "client_id", "encounter_id"}
-    if version == V2V_DELTA_PROTOCOL_VERSION:
-        from utils.v2v_delta import validate_delta_payload
+    if version in (V2V_DELTA_PROTOCOL_VERSION, V2V_OTA_DELTA_PROTOCOL_VERSION):
+        from utils.v2v_delta import validate_delta_payload, validate_ota_delta_payload
 
-        allowed.update({"delta", "base_encounter_id", "base_sha256"})
+        payload_key = "ota_delta" if version == V2V_OTA_DELTA_PROTOCOL_VERSION else "delta"
+        allowed.update({payload_key, "base_encounter_id", "base_sha256"})
         base_id = message.get("base_encounter_id")
         digest = message.get("base_sha256")
         if type(base_id) is not int or not 0 <= base_id < message["encounter_id"]:
@@ -77,7 +83,12 @@ def validate_v2v_message(message: object, **expected) -> dict:
             or any(char not in "0123456789abcdef" for char in digest)
         ):
             raise ValueError("SHA-256 de referência LHDQ inválido.")
-        validate_delta_payload(message.get("delta"))
+        if version == V2V_OTA_DELTA_PROTOCOL_VERSION:
+            if kind != "UPLOAD":
+                raise ValueError("Delta OTA só pode ser enviado no UPLOAD.")
+            validate_ota_delta_payload(message.get("ota_delta"))
+        else:
+            validate_delta_payload(message.get("delta"))
     else:
         allowed.add("weights")
         _validate_model_weights(message.get("weights"))

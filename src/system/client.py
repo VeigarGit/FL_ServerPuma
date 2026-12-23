@@ -59,6 +59,8 @@ from utils.lhdq import lhdq_encode, lhdq_decode, is_lhdq_encoded
 from utils.v2v_delta import (  # noqa: E402
     DeltaReference,
     decode_model_message,
+    decode_ota_delta,
+    model_delta,
     prepare_model_frame,
     state_sha256,
 )
@@ -838,7 +840,7 @@ def parse_args():
     parser.add_argument('--max-epochs', type=int, default=0, help='Limite de epocas no modo descentralizado (0 = infinito)')
     parser.add_argument(
         "--delta-coding", action="store_true",
-        help="Ativa LHDQ no treinamento centralizado ou V2V com CNN",
+        help="Ativa LHDQ centralizado ou deltas OTA no uplink e LHDQ no downlink V2V",
     )
     
     # --- Otimização de Avaliação ---
@@ -1551,10 +1553,13 @@ def main():
                     sum(receiver.byte_counts.values())
                 )
                 timings["received_transfers"] = receiver.timings
-                # Reconstrução em CPU na thread principal antes da agregação OTA.
-                # Uma referência divergente invalida o encontro.
+                # Uplink híbrido: amplitudes dos deltas, sem somar a referência.
+                # Downlink: reconstrução do modelo via LHDQ.
+                decode = (
+                    decode_ota_delta if is_aggregator and args.delta_coding else decode_model_message
+                )
                 decoded_states = {
-                    message["client_id"]: decode_model_message(
+                    message["client_id"]: decode(
                         message, reference, receiver.timings[str(message["client_id"])]
                     )
                     for message in received_states
@@ -1579,7 +1584,9 @@ def main():
                         aggregation_started = time.monotonic()
                         try:
                             participant_states = decoded_states
-                            participant_states[args.client_idx] = snapshot
+                            participant_states[args.client_idx] = (
+                                model_delta(snapshot, reference) if args.delta_coding else snapshot
+                            )
                             train_samples = {
                                 upload["client_id"]: upload["train_samples"]
                                 for upload in received_states
@@ -1598,6 +1605,38 @@ def main():
                                 local_client_id=aggregator_id,
                                 diagnostics=diagnostics,
                             )
+                            if args.delta_coding:
+                                snapshot = {
+                                    key: reference.state[key] + delta
+                                    for key, delta in snapshot.items()
+                                }
+                                diagnostics["aggregation_domain"] = "delta"
+                                diagnostics["delta_relative_l2_error"] = diagnostics[
+                                    "relative_l2_error"
+                                ]
+                                # A referência comum integra a média ideal do modelo,
+                                # mas não sofre os ganhos imperfeitos do canal.
+                                total_samples = sum(train_samples.values())
+                                ideal_norm_squared = error_squared = 0.0
+                                for key, base in reference.state.items():
+                                    ideal = base.double().clone()
+                                    for client_id, state in participant_states.items():
+                                        ideal.add_(
+                                            state[key].double(),
+                                            alpha=train_samples[client_id] / total_samples,
+                                        )
+                                    ideal_norm_squared += ideal.square().sum().item()
+                                    error = snapshot[key].double() - ideal
+                                    error_squared += error.square().sum().item()
+                                ideal_norm = math.sqrt(ideal_norm_squared)
+                                error_norm = math.sqrt(error_squared)
+                                diagnostics.update(
+                                    reference_l2_norm=ideal_norm,
+                                    error_l2_norm=error_norm,
+                                    relative_l2_error=error_norm / ideal_norm if ideal_norm else None,
+                                )
+                            else:
+                                diagnostics["aggregation_domain"] = "weights"
                             metrics["ota_diagnostics"] = diagnostics
 
                         finally:

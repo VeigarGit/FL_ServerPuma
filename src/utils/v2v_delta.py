@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import torch
 
-from utils.lhdq import lhdq_decode, lhdq_encode
+from utils.lhdq import _compute_p_delta, _quantize_delta_3level, lhdq_decode, lhdq_encode
 
 
 def state_sha256(state: dict) -> str:
@@ -74,10 +74,106 @@ def _encode(state: dict, base: dict) -> dict:
     return encoded
 
 
+def model_delta(state: dict, reference: DeltaReference | None) -> dict:
+    """Deltas FP32 de CNNs relativas à base comum do encontro."""
+    if reference is None or not _compatible(state, reference.state):
+        raise ValueError("Referência OTA V2V ausente ou incompatível.")
+    if any(tensor.dtype != torch.float32 for tensor in state.values()):
+        raise ValueError("OTA sobre deltas requer pesos CNN FP32.")
+    return {key: tensor - reference.state[key] for key, tensor in state.items()}
+
+
+def encode_ota_delta(state: dict, reference: DeltaReference | None) -> dict:
+    """Símbolos ternários alinhados, sem Huffman; escala por tensor."""
+    entries = {}
+    for key, delta in model_delta(state, reference).items():
+        if delta.numel() < 2 or delta.std().item() < 1e-10:
+            entries[key] = {"raw": delta}
+            continue
+        symbols, mu, sigma = _quantize_delta_3level(delta)
+        scale = _compute_p_delta(mu, sigma)
+        if not math.isfinite(scale) or scale <= 0:
+            entries[key] = {"raw": delta}
+            continue
+        entries[key] = {
+            "symbols": torch.from_numpy(symbols.astype("int8") - 1).reshape(delta.shape),
+            "scale": scale,
+        }
+    return {"__ternary__": True, "keys": entries}
+
+
+def validate_ota_delta_payload(payload: object) -> None:
+    from utils.network_utils import _validate_model_weights
+
+    if (
+        not isinstance(payload, dict)
+        or set(payload) != {"__ternary__", "keys"}
+        or payload["__ternary__"] is not True
+        or not isinstance(payload["keys"], dict)
+        or not payload["keys"]
+    ):
+        raise ValueError("Payload delta OTA inválido.")
+    for key, entry in payload["keys"].items():
+        if not isinstance(entry, dict):
+            raise ValueError("Entrada delta OTA inválida.")
+        if set(entry) == {"raw"}:
+            _validate_model_weights({key: entry["raw"]})
+            if entry["raw"].dtype != torch.float32:
+                raise ValueError("Delta integral deve ser FP32.")
+        elif set(entry) == {"symbols", "scale"}:
+            symbols, scale = entry["symbols"], entry["scale"]
+            _validate_model_weights({key: symbols})
+            if (
+                symbols.dtype != torch.int8
+                or not ((symbols >= -1) & (symbols <= 1)).all().item()
+                or type(scale) is not float
+                or not math.isfinite(scale)
+                or not 0 < scale <= torch.finfo(torch.float32).max
+            ):
+                raise ValueError("Símbolos ou escala delta OTA inválidos.")
+        else:
+            raise ValueError("Campos delta OTA inválidos.")
+
+
+def decode_ota_delta(
+    message: dict, reference: DeltaReference | None, timings: dict
+) -> dict:
+    """Converte símbolos em amplitudes de delta para o canal simulado."""
+    from utils.network_utils import record_elapsed
+
+    started = time.monotonic()
+    try:
+        if (
+            reference is None
+            or "ota_delta" not in message
+            or message["base_encounter_id"] != reference.encounter_id
+            or message["base_sha256"] != reference.sha256
+        ):
+            raise ValueError("Referência delta OTA ausente ou divergente.")
+        entries = message["ota_delta"]["keys"]
+        if entries.keys() != reference.state.keys():
+            raise ValueError("Chaves delta OTA incompatíveis.")
+        result = {}
+        for key, entry in entries.items():
+            delta = entry["raw"] if "raw" in entry else entry["symbols"].float() * entry["scale"]
+            base = reference.state[key]
+            if (
+                delta.shape != base.shape or delta.dtype != base.dtype
+                or not torch.isfinite(delta).all().item()
+            ):
+                raise ValueError(f"Tensor delta OTA incompatível: {key}.")
+            result[key] = delta
+        return result
+    finally:
+        record_elapsed(timings, "delta_decode_time", started)
+
+
 def decode_model_message(message: dict, reference: DeltaReference | None, timings: dict) -> dict:
     """Reconstrói os pesos usando somente a referência identificada no envelope."""
     from utils.network_utils import _validate_model_weights, record_elapsed
 
+    if "ota_delta" in message:
+        raise ValueError("UPLOAD delta OTA exige decode_ota_delta.")
     if "delta" not in message:
         return message["weights"]
     started = time.monotonic()
@@ -186,6 +282,30 @@ def prepare_model_frame(
         "fallback_reason": "disabled",
     }
     if not enabled:
+        return frame, state, metrics
+    if message_type == "UPLOAD":
+        started = time.monotonic()
+        try:
+            payload = encode_ota_delta(state, reference)
+        finally:
+            record_elapsed(timings, "delta_encode_time", started)
+        started = time.monotonic()
+        message = make_v2v_message(
+            "UPLOAD", ota_delta=payload, base_encounter_id=reference.encounter_id,
+            base_sha256=reference.sha256, **fields,
+        )
+        record_elapsed(timings, "validation_time", started)
+        frame = prepare_frame(message, timings=timings)
+        metrics.update(
+            encoding="ternary_delta",
+            frame_bytes=len(frame),
+            fallback_reason=None,
+            base_encounter_id=reference.encounter_id,
+            quantized_parameters=sum(
+                entry["symbols"].numel() for entry in payload["keys"].values()
+                if "symbols" in entry
+            ),
+        )
         return frame, state, metrics
     if reference is None:
         metrics["fallback_reason"] = "missing_reference"

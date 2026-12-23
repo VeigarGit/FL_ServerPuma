@@ -525,6 +525,7 @@ def run_orchestrator(args: argparse.Namespace) -> None:
     delta_coding = getattr(args, "delta_coding", False)
     if delta_coding and args.model != "cnn":
         raise ValueError("Delta Coding requer V2V com CNN.")
+    args.delta_scheme = "ternary_ota_lhdq" if delta_coding else None
     run_id, run_dir, encounters_dir = prepare_run(PROJECT_ROOT, "v2v", args)
     log.info("Resultados desta execução: %s", run_dir)
 
@@ -1029,7 +1030,7 @@ def main():
     parser.add_argument("--dataset-dir", type=Path, help="Diretório das partições dentro de src/dataset")
     parser.add_argument("--run-id", help="ID da execução; padrão: UUID")
     parser.add_argument("--exchange-timeout", type=float, default=600.0)
-    parser.add_argument("--delta-coding", action="store_true", help="Ativa LHDQ no V2V com CNN")
+    parser.add_argument("--delta-coding", action="store_true", help="Ativa deltas ternários OTA no uplink e LHDQ no downlink V2V com CNN")
     args = parser.parse_args()
     if args.delta_coding and args.model != "cnn":
         parser.error("--delta-coding requer CNN.")

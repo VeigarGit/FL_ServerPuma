@@ -276,7 +276,7 @@ def main() -> None:
     parser.add_argument("--rsu-config", type=Path)
     parser.add_argument("--exchange-timeout", type=float, default=300.0)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--delta-coding", action="store_true", help="Ativa LHDQ no V2V com CNN")
+    parser.add_argument("--delta-coding", action="store_true", help="Ativa deltas ternários OTA no uplink e LHDQ no downlink V2V com CNN")
     parser.add_argument("--results-dir", type=Path)
     parser.add_argument("--encounters-dir", type=Path)
     args = parser.parse_args()
