@@ -7,14 +7,14 @@ PROJECT_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 # CONFIGURAÇÃO — edite os valores abaixo e execute o arquivo sem argumentos.
 # Parâmetros compartilhados pelas duas simulações.
 DATASET="Cifar10"
-DATASET_PROFILES=("alpha01" "alpha1")
-DATASET_DIRS=("src/dataset/Cifar10" "src/dataset/Cifar10_alpha1")
+DATASET_PROFILES=("alpha01")
+DATASET_DIRS=("src/dataset/Cifar10")
 TOTAL_CLIENTS=10
 ENCOUNTERS=30
-SEED=36
-RUN_ID="new-simu"                    # Prefixo; vazio gera um ID para as quatro execuções.
+SEED=46
+RUN_ID="simulacao-delta-hibrido"                    # Prefixo; vazio gera um ID para as quatro execuções.
 MAX_EPOCHS=30                # 0: sem limite adicional ao número de encontros.
-BUILD=0                     # Reconstrói somente na primeira execução V2V.
+BUILD=1                     # Reconstrói somente na primeira execução V2V.
 GUI=0                          # 1: abre a interface gráfica do SUMO.
 WARMUP=30
 COOLDOWN=15
@@ -27,8 +27,8 @@ STRATEGY="lora"
 RANK=8
 PACA=12
 # Caminhos relativos à raiz do projeto ou caminhos absolutos.
-SUMO_CFG="src/v2v_fl/maps/marambaia_recorte.sumocfg"
-RSU_CONFIG="src/v2v_fl/maps/rsu_config_marambaia_recorte.json"
+SUMO_CFG="src/v2v_fl/maps/marambaia_diverso.sumocfg"
+RSU_CONFIG="src/v2v_fl/maps/rsu_config_marambaia_uniforme.json"
 
 # Parâmetros específicos do V2V.
 V2V_RADIUS=300
@@ -36,7 +36,7 @@ V2V_MIN_CLIENTS=3
 V2V_MAX_ENCOUNTERS_PER_PAIR=0
 V2V_MIN_CONTACT_TIME=9
 V2V_EXCHANGE_TIMEOUT=400
-V2V_DELTA_CODING=0              # 1: LHDQ no upload e no resultado V2V.
+V2V_DELTA_CODING=1              # 1: deltas ternários OTA no upload; LHDQ no resultado V2V.
 
 # Parâmetros específicos do V2I.
 V2I_MIN_CLIENTS=3              # Mínimo de veículos viáveis por encontro na mesma RSU.
