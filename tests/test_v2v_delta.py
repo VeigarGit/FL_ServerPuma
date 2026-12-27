@@ -11,6 +11,8 @@ from utils.network_utils import make_v2v_message, prepare_v2v_frame, validate_v2
 from utils.v2v_delta import (
     DeltaReference,
     decode_model_message,
+    decode_ota_delta,
+    model_delta,
     prepare_model_frame,
     select_base_encounter,
     state_sha256,
@@ -52,17 +54,18 @@ class V2VDeltaTest(unittest.TestCase):
     def test_upload_decodes_before_weighted_ota_and_result_matches_every_receiver(self):
         frame, _, info = self.prepare("UPLOAD", train_samples=20)
         upload = unpack(frame)
-        self.assertEqual(upload["version"], 2)
+        self.assertEqual(upload["version"], 3)
         self.assertLess(len(frame), info["raw_bytes"])
         self.assertEqual(upload["train_samples"], 20)
-        received = decode_model_message(upload, self.reference, {})
-        local = {"layer": self.base["layer"].clone()}
+        received = decode_ota_delta(upload, self.reference, {})
+        local = model_delta(self.base, self.reference)
         np.random.seed(36)
         result = ota_aggregate(
             {0: received, 1: local}, {0: (10.0, 10.0), 1: (20.0, 20.0)},
             {"x": 20.0, "y": 20.0, "n_antennas": 8},
             train_samples={0: 20, 1: 10}, local_client_id=1,
         )
+        result = {key: self.base[key] + delta for key, delta in result.items()}
         result_frame, applied, result_info = self.prepare("RESULT", state=result)
         self.assertEqual(result_info["encoding"], "lhdq")
         self.assertLess(len(result_frame), result_info["raw_bytes"])
@@ -108,6 +111,10 @@ class V2VDeltaTest(unittest.TestCase):
         frame, _, _ = self.prepare("UPLOAD", train_samples=20)
         message = unpack(frame)
         wrong = DeltaReference.capture(0, self.current)
+        with self.assertRaisesRegex(ValueError, "Referência"):
+            decode_ota_delta(message, wrong, {})
+        frame, _, _ = self.prepare("RESULT")
+        message = unpack(frame)
         with self.assertRaisesRegex(ValueError, "Referência"):
             decode_model_message(message, wrong, {})
         entry = message["delta"]["keys"]["layer"]
