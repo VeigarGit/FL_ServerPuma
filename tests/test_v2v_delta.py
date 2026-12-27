@@ -10,6 +10,7 @@ import torch
 from utils.network_utils import make_v2v_message, prepare_v2v_frame, validate_v2v_message
 from utils.v2v_delta import (
     DeltaReference,
+    ReferenceHistory,
     decode_model_message,
     decode_ota_delta,
     model_delta,
@@ -45,11 +46,52 @@ class V2VDeltaTest(unittest.TestCase):
 
     def test_initial_reference_and_group_changes(self):
         self.assertEqual(select_base_encounter([0, 1, 2], {}), 0)
-        self.assertEqual(select_base_encounter([0, 1, 2], {0: 4, 1: 4, 2: 4}), 4)
-        self.assertEqual(select_base_encounter([0, 1, 3], {0: 4, 1: 4}), 0)
-        self.assertEqual(select_base_encounter([0, 1], {0: 4, 1: 7}), 0)
+        histories = {0: {0, 1, 2, 3}, 1: {0, 1, 2}, 2: {0, 3}}
+        self.assertEqual(select_base_encounter([0, 1], histories), 2)
+        self.assertEqual(select_base_encounter([0, 2], histories), 3)
+        self.assertEqual(select_base_encounter([0, 1, 2], histories), 0)
+        self.assertEqual(select_base_encounter([0, 1, 3], histories), 0)
+        self.assertEqual(histories[0], {0, 1, 2, 3})
         self.base["layer"].zero_()
         self.assertEqual(state_sha256(self.reference.state), self.reference.sha256)
+
+    def test_reunion_after_eviction_uses_only_retained_results(self):
+        size = self.base["layer"].nbytes
+        a, b = (ReferenceHistory(self.base, 3 * size) for _ in range(2))
+        for history in (a, b):
+            history.record(1, self.base)
+            history.record(2, self.current)
+            self.assertEqual(history.used_bytes, 3 * size)
+        a.get(1)  # A leitura não altera a ordem FIFO.
+        a.record(3, self.base)
+        self.assertEqual(a.encounter_ids, [0, 2, 3])
+        self.current["layer"].zero_()
+        self.assertTrue(a.get(2).state["layer"].any())
+        histories = {0: set(a.encounter_ids), 1: set(b.encounter_ids)}
+        base_id = select_base_encounter([0, 1], histories)
+        self.assertEqual(base_id, 2)
+        frame, _, _ = self.prepare(
+            "UPLOAD", reference=a.get(base_id), train_samples=20, encounter_id=4
+        )
+        decode_ota_delta(unpack(frame), b.get(base_id), {})
+        a.record(4, self.base)
+        histories[0] = set(a.encounter_ids)
+        self.assertEqual(select_base_encounter([0, 1], histories), 0)
+        self.assertEqual(a.used_bytes, 3 * size)
+        self.assertEqual(a.get(0).sha256, self.reference.sha256)
+        with self.assertRaisesRegex(ValueError, "indisponível"):
+            a.get(2)
+
+    def test_budget_reserves_initial_model_and_counts_all_tensors(self):
+        state = {"layer": torch.ones(3), "bias": torch.zeros(2)}
+        history = ReferenceHistory(state, 39)
+        self.assertEqual(history.record(1, state), state_sha256(state))
+        self.assertEqual(history.encounter_ids, [0])
+        self.assertEqual(history.used_bytes, 20)
+        with self.assertRaisesRegex(ValueError, "W0"):
+            ReferenceHistory(state, 19)
+        with self.assertRaisesRegex(ValueError, "incompatível"):
+            history.record(2, self.current)
 
     def test_upload_decodes_before_weighted_ota_and_result_matches_every_receiver(self):
         frame, _, info = self.prepare("UPLOAD", train_samples=20)

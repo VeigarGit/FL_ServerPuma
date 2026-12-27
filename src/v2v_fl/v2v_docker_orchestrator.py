@@ -556,7 +556,7 @@ def run_orchestrator(args: argparse.Namespace) -> None:
 
     # Contadores e estado da simulacao
     encounter_count = 0  # Encontros viaveis gerados
-    last_completed: dict[int, int] = {}
+    reference_histories: dict[int, set[int]] = {}
     rejected_count = 0  # Encontros rejeitados por ETC insuficiente
     event_log: list[V2VEvent] = []  # Log de todos os eventos V2V
     prev_cluster_key: frozenset[str] | None = (
@@ -742,7 +742,7 @@ def run_orchestrator(args: argparse.Namespace) -> None:
                     }
                     if delta_coding:
                         encounter_data["delta_base_encounter_id"] = select_base_encounter(
-                            c_indices, last_completed
+                            c_indices, reference_histories
                         )
 
                     exchange_start = time.monotonic()
@@ -790,9 +790,11 @@ def run_orchestrator(args: argparse.Namespace) -> None:
                                     }
                                     if len(digests) != 1 or None in digests:
                                         raise RuntimeError("Referências finais V2V divergentes.")
-                                    last_completed.update(
-                                        dict.fromkeys(c_indices, encounter_count)
-                                    )
+                                    for record in summary["client_metrics"]:
+                                        client_id = record["client_id"]
+                                        reference_histories[client_id] = set(
+                                            record["delta_history_ids"]
+                                        )
                                 details["status"] = "completed"
                                 break
                             if time.monotonic() >= deadline:

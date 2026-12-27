@@ -57,7 +57,7 @@ from utils.fl_math import quantization, dequantization, evaluate_model, set_para
 from utils.fl_math import resize_model_to_pruned
 from utils.lhdq import lhdq_encode, lhdq_decode, is_lhdq_encoded
 from utils.v2v_delta import (  # noqa: E402
-    DeltaReference,
+    ReferenceHistory,
     decode_model_message,
     decode_ota_delta,
     model_delta,
@@ -907,8 +907,7 @@ def main():
     logger.info("=================================")
     
     # Adoção de Structural Pattern Matching
-    initial_reference = None
-    last_result_reference = None
+    reference_history = None
     match args.model:
         case "cnn":
             # Isolar a inicialização comum preserva o RNG de treino de cada cliente.
@@ -934,8 +933,8 @@ def main():
                         sys.exit(1)
             if args.mode == "decentralized":
                 if args.delta_coding:
-                    initial_reference = DeltaReference.capture(0, model.state_dict())
-                    args.initial_model_sha256 = initial_reference.sha256
+                    reference_history = ReferenceHistory(model.state_dict())
+                    args.initial_model_sha256 = reference_history.get(0).sha256
                 else:
                     args.initial_model_sha256 = state_sha256(model.state_dict())
                 logger.info(
@@ -1469,13 +1468,7 @@ def main():
                 reference = None
                 if args.delta_coding:
                     base_id = encounter_data.get("delta_base_encounter_id")
-                    if base_id == 0:
-                        reference = initial_reference
-                    elif (
-                        last_result_reference is not None
-                        and last_result_reference.encounter_id == base_id
-                    ):
-                        reference = last_result_reference
+                    reference = reference_history.get(base_id)
                     metrics["delta_base_encounter_id"] = base_id
                 if args.delta_coding != ("delta_base_encounter_id" in encounter_data):
                     raise ValueError("Configuração Delta Coding divergente no encontro V2V.")
@@ -1618,8 +1611,8 @@ def main():
                                 # mas não sofre os ganhos imperfeitos do canal.
                                 total_samples = sum(train_samples.values())
                                 ideal_norm_squared = error_squared = 0.0
-                                for key, base in reference.state.items():
-                                    ideal = base.double().clone()
+                                for key in reference.state:
+                                    ideal = reference.state[key].double().clone()
                                     for client_id, state in participant_states.items():
                                         ideal.add_(
                                             state[key].double(),
@@ -1715,8 +1708,13 @@ def main():
                             record_elapsed(timings, "result_fanout_time", fanout_started)
                         del result_frame
                     if args.delta_coding:
-                        next_reference = DeltaReference.capture(enc_id, model.state_dict())
-                        metrics["result_sha256"] = next_reference.sha256
+                        # Liberar a base usada antes de uma possível remoção FIFO.
+                        reference = None
+                        metrics["result_sha256"] = reference_history.record(
+                            enc_id, model.state_dict()
+                        )
+                        metrics["delta_history_ids"] = reference_history.encounter_ids
+                        metrics["delta_history_bytes"] = reference_history.used_bytes
                     if cancelled() or time.monotonic() >= exchange_deadline:
                         raise TimeoutError("Prazo V2V esgotado durante a aplicação.")
                     # Nenhuma thread pode manter pesos ou alterar métricas após a aplicação.
@@ -1782,9 +1780,6 @@ def main():
                     write_json_atomic(
                         metrics, encounters_dir / f".done_enc_{enc_id}_client_{args.client_idx}"
                     )
-                    if args.delta_coding:
-                        last_result_reference = next_reference
-                        del next_reference
                     logger.info(
                         f"Client {args.client_idx}: Agregacao concluida. .done_enc enviado."
                     )

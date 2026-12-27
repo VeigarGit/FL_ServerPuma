@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 
 import torch
@@ -33,10 +34,53 @@ class DeltaReference:
         return cls(encounter_id, snapshot, state_sha256(snapshot))
 
 
-def select_base_encounter(clients: list[int], last_completed: dict[int, int]) -> int:
-    """Usa o último resultado se todo o grupo o possui, ou a inicialização (0)."""
-    bases = {last_completed.get(client, 0) for client in clients}
-    return bases.pop() if len(bases) == 1 else 0
+class ReferenceHistory:
+    """Histórico FIFO de CNNs de mesmo tamanho, com W0 reservado no orçamento."""
+
+    def __init__(self, initial_state: dict, max_bytes: int = 150_000_000):
+        self._size = sum(t.numel() * t.element_size() for t in initial_state.values())
+        if not 0 < self._size <= max_bytes:
+            raise ValueError("W0 vazio ou maior que o limite de memória das referências V2V.")
+        self._capacity = max_bytes // self._size - 1
+        self._initial = DeltaReference.capture(0, initial_state)
+        self._results: OrderedDict[int, DeltaReference] = OrderedDict()
+
+    @property
+    def used_bytes(self) -> int:
+        return (1 + len(self._results)) * self._size
+
+    @property
+    def encounter_ids(self) -> list[int]:
+        return [0, *self._results]
+
+    def get(self, encounter_id: int) -> DeltaReference:
+        if encounter_id == 0:
+            return self._initial
+        if encounter_id not in self._results:
+            raise ValueError(f"Referência V2V indisponível para o encontro {encounter_id}.")
+        return self._results[encounter_id]
+
+    def record(self, encounter_id: int, state: dict) -> str:
+        """Guarda o resultado aplicado e retorna seu hash mesmo quando só cabe W0."""
+        if encounter_id <= 0 or encounter_id in self._results:
+            raise ValueError("Identificador de resultado V2V inválido ou repetido.")
+        if not _compatible(state, self._initial.state):
+            raise ValueError("Resultado V2V incompatível com W0.")
+        if not self._capacity:
+            return state_sha256(state)
+        if len(self._results) == self._capacity:
+            self._results.popitem(last=False)
+        result = DeltaReference.capture(encounter_id, state)
+        self._results[encounter_id] = result
+        return result.sha256
+
+
+def select_base_encounter(clients: list[int], histories: dict[int, set[int]]) -> int:
+    """Escolhe o resultado mais recente ainda disponível em todo o grupo."""
+    if not clients:
+        return 0
+    common = set.intersection(*(histories.get(client, {0}) for client in clients))
+    return max(common, default=0)
 
 
 def _compatible(state: dict, base: dict) -> bool:
