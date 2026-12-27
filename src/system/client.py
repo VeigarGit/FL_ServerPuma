@@ -236,7 +236,7 @@ def parse_args():
     parser.add_argument(
         "--delta-coding",
         action="store_true",
-        help="Ativa LHDQ (Low Huffman-coded Delta Quantization) em vez de int8",
+        help="Ativa LHDQ centralizado ou deltas OTA no uplink e LHDQ no downlink V2V",
     )
 
     # --- Otimização de Avaliação ---
@@ -279,7 +279,10 @@ def parse_args():
         help="Rodada (1-based) em que o atraso artificial será aplicado (default: 2)",
     )
 
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.mode == "decentralized" and args.delta_coding and args.model != "cnn":
+        parser.error("--delta-coding descentralizado requer CNN.")
+    return args
 
 
 # =====================================================================

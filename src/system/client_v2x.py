@@ -29,13 +29,19 @@ from client_training import (  # noqa: E402
     local_training,
 )
 
+from utils.v2v_delta import (  # noqa: E402
+    ReferenceHistory,
+    decode_model_message,
+    decode_ota_delta,
+    model_delta,
+    prepare_model_frame,
+)
 from utils.fl_math import evaluate_model  # noqa: E402
 from utils.model_utils import write_json_atomic  # noqa: E402
 from utils.network_utils import (  # noqa: E402
     V2IProtocolError,
     prepare_frame,
     prepare_v2i_frame,
-    prepare_v2v_frame,
     record_elapsed,
     recv_data,
     recv_v2i_message,
@@ -639,6 +645,7 @@ def _handle_v2v_encounter(
     test_loader: DataLoader,
     metrics: dict,
     history: ClientHistory,
+    reference_history: ReferenceHistory | None,
 ) -> str | None:
     """Executa a troca P2P concorrente e agregação OTA de um encontro V2V.
 
@@ -659,6 +666,13 @@ def _handle_v2v_encounter(
             raise ValueError("exchange_timeout V2V deve ser positivo e finito.")
         exchange_deadline = encounter_started + p2p_timeout
         cancelled = (encounters_dir / ".simulation_done").exists
+        reference = None
+        if args.delta_coding:
+            base_id = encounter_data.get("delta_base_encounter_id")
+            reference = reference_history.get(base_id)
+            metrics["delta_base_encounter_id"] = base_id
+        if args.delta_coding != ("delta_base_encounter_id" in encounter_data):
+            raise ValueError("Configuração Delta Coding divergente no encontro V2V.")
 
         aggregator_id = find_medoid(positions)
         is_aggregator = args.client_idx == aggregator_id
@@ -699,21 +713,19 @@ def _handle_v2v_encounter(
         # 1. Transmissores enviam seus pesos para o Aggregator usando frame imutável
         if not is_aggregator:
             upload_timings = timings.setdefault("upload", {})
-            snapshot_bytes = send_p2p_model(
-                f"fl-client-v2v-{aggregator_id}",
-                prepare_v2v_frame(
-                    "UPLOAD",
-                    run_id=encounter_data["run_id"],
-                    client_id=args.client_idx,
-                    encounter_id=enc_id,
-                    weights=snapshot,
-                    train_samples=len(train_loader.dataset),
-                    timings=upload_timings,
-                ),
-                deadline=exchange_deadline,
-                cancelled=cancelled,
+            upload_frame, _, metrics["upload_compression"] = prepare_model_frame(
+                "UPLOAD", snapshot, reference,
+                enabled=args.delta_coding,
+                run_id=encounter_data["run_id"], client_id=args.client_idx,
+                encounter_id=enc_id, train_samples=len(train_loader.dataset),
                 timings=upload_timings,
             )
+            snapshot_bytes = send_p2p_model(
+                f"fl-client-v2v-{aggregator_id}",
+                upload_frame,
+                deadline=exchange_deadline, cancelled=cancelled, timings=upload_timings,
+            )
+            del upload_frame
             metrics["upload_bytes"] += snapshot_bytes
             history.p2p_data_sent_mb.append(snapshot_bytes / (1024 * 1024))
             history.p2p_data_sent_enc_ids.append(enc_id)
@@ -728,6 +740,19 @@ def _handle_v2v_encounter(
             receiver.byte_counts.values()
         )
         timings["received_transfers"] = receiver.timings
+        # Uplink híbrido: amplitudes dos deltas, sem somar a referência.
+        # Downlink: reconstrução do modelo via LHDQ.
+        decode = (
+            decode_ota_delta if is_aggregator and args.delta_coding else decode_model_message
+        )
+        decoded_states = {
+            message["client_id"]: decode(
+                message, reference, receiver.timings[str(message["client_id"])]
+            )
+            for message in received_states
+        }
+        if cancelled() or time.monotonic() >= exchange_deadline:
+            raise TimeoutError("Prazo V2V esgotado durante a reconstrução.")
 
         # 3. Consolidação OTA (No Aggregator) ou Atualização (Nos Transmissores)
         expected_received = (is_aggregator and len(received_states) == len(other_clients)) or (
@@ -742,10 +767,10 @@ def _handle_v2v_encounter(
             )
             aggregation_started = time.monotonic()
             try:
-                participant_states = {
-                    upload["client_id"]: upload["weights"] for upload in received_states
-                }
-                participant_states[args.client_idx] = snapshot
+                participant_states = decoded_states
+                participant_states[args.client_idx] = (
+                    model_delta(snapshot, reference) if args.delta_coding else snapshot
+                )
                 train_samples = {
                     upload["client_id"]: upload["train_samples"] for upload in received_states
                 }
@@ -763,15 +788,57 @@ def _handle_v2v_encounter(
                     local_client_id=aggregator_id,
                     diagnostics=diagnostics,
                 )
+                if args.delta_coding:
+                    snapshot = {
+                        key: reference.state[key] + delta
+                        for key, delta in snapshot.items()
+                    }
+                    diagnostics["aggregation_domain"] = "delta"
+                    diagnostics["delta_relative_l2_error"] = diagnostics[
+                        "relative_l2_error"
+                    ]
+                    # A referência comum integra a média ideal do modelo,
+                    # mas não sofre os ganhos imperfeitos do canal.
+                    total_samples = sum(train_samples.values())
+                    ideal_norm_squared = error_squared = 0.0
+                    for key in reference.state:
+                        ideal = reference.state[key].double().clone()
+                        for client_id, state in participant_states.items():
+                            ideal.add_(
+                                state[key].double(),
+                                alpha=train_samples[client_id] / total_samples,
+                            )
+                        ideal_norm_squared += ideal.square().sum().item()
+                        error = snapshot[key].double() - ideal
+                        error_squared += error.square().sum().item()
+                    ideal_norm = math.sqrt(ideal_norm_squared)
+                    error_norm = math.sqrt(error_squared)
+                    diagnostics.update(
+                        reference_l2_norm=ideal_norm,
+                        error_l2_norm=error_norm,
+                        relative_l2_error=error_norm / ideal_norm if ideal_norm else None,
+                    )
+                else:
+                    diagnostics["aggregation_domain"] = "weights"
                 metrics["ota_diagnostics"] = diagnostics
             finally:
                 metrics["aggregation_time"] = time.monotonic() - aggregation_started
 
+            preparation_timings = timings.setdefault("result_preparation", {})
+            result_frame, snapshot, result_compression = prepare_model_frame(
+                "RESULT", snapshot, reference,
+                enabled=args.delta_coding,
+                run_id=encounter_data["run_id"], client_id=args.client_idx,
+                encounter_id=enc_id, timings=preparation_timings,
+            )
+            metrics["result_compression"] = result_compression
+            if cancelled() or time.monotonic() >= exchange_deadline:
+                raise TimeoutError("Prazo V2V esgotado durante a preparação do resultado.")
             application_started = time.monotonic()
             load_trainable_model_state(model, snapshot, args.model)
         else:
             logger.info(f"Client {args.client_idx}: Pesos consolidados recebidos do Aggregator!")
-            aggregated_state = received_states[0]["weights"]
+            aggregated_state = decoded_states[aggregator_id]
             application_started = time.monotonic()
             if args.model in ["clip", "slm"]:
                 for k in snapshot:
@@ -786,16 +853,6 @@ def _handle_v2v_encounter(
 
         # 4. Aggregator envia o resultado de volta para os transmissores em fan-out concorrente
         if is_aggregator:
-            preparation_timings = timings.setdefault("result_preparation", {})
-            result_frame = prepare_v2v_frame(
-                "RESULT",
-                run_id=encounter_data["run_id"],
-                client_id=args.client_idx,
-                encounter_id=enc_id,
-                weights=snapshot,
-                timings=preparation_timings,
-            )
-
             def result_sent(client_id, count, metrics=metrics, enc_id=enc_id):
                 metrics["sent_download_bytes"] += count
                 history.p2p_data_sent_mb.append(count / (1024 * 1024))
@@ -814,10 +871,21 @@ def _handle_v2v_encounter(
             finally:
                 record_elapsed(timings, "result_fanout_time", fanout_started)
             del result_frame
+        if args.delta_coding:
+            # Liberar a base usada antes de uma possível remoção FIFO.
+            reference = None
+            metrics["result_sha256"] = reference_history.record(
+                enc_id, model.state_dict()
+            )
+            metrics["delta_history_ids"] = reference_history.encounter_ids
+            metrics["delta_history_bytes"] = reference_history.used_bytes
+        if cancelled() or time.monotonic() >= exchange_deadline:
+            raise TimeoutError("Prazo V2V esgotado durante a aplicação.")
 
         # Nenhuma thread pode manter pesos ou alterar métricas após a aplicação.
         receiver.close()
         received_states.clear()
+        decoded_states.clear()
         if is_aggregator:
             participant_states.clear()
         else:
@@ -893,6 +961,7 @@ def run_decentralized_client(
     )
     encounter_failure = None
     epoch = 1
+    reference_history = ReferenceHistory(model.state_dict()) if args.delta_coding else None
     last_processed_encounter = 0
     max_epochs = args.max_epochs if args.max_epochs > 0 else float("inf")
 
@@ -1021,6 +1090,7 @@ def run_decentralized_client(
                 test_loader,
                 metrics,
                 history,
+                reference_history,
             )
 
         if encounter_failure is not None:

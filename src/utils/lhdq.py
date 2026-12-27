@@ -101,8 +101,10 @@ def _huffman_unpack(packed_bytes: bytes, total_bits: int, n_elements: int) -> np
     """
     if n_elements <= 0:
         return np.empty(0, dtype=np.int8)
-    if total_bits <= 0 or not packed_bytes:
-        return np.zeros(n_elements, dtype=np.int8)
+    if not n_elements <= total_bits <= 2 * n_elements:
+        raise ValueError("Comprimento Huffman incompatível com o número de símbolos.")
+    if len(packed_bytes) != (total_bits + 7) // 8:
+        raise ValueError("Fluxo Huffman truncado ou excedente.")
 
     bits = np.unpackbits(np.frombuffer(packed_bytes, dtype=np.uint8))[:total_bits]
     idx = np.arange(total_bits, dtype=np.int32)
@@ -121,7 +123,11 @@ def _huffman_unpack(packed_bytes: bytes, total_bits: int, n_elements: int) -> np
         DECODE_SECOND_BIT_IS_0,
         DECODE_FIRST_BIT_IS_1 - s_end,
     ).astype(np.int8)
-    return symbols[:n_elements]
+    if not end_mask[-1]:
+        raise ValueError("Símbolo Huffman incompleto.")
+    if symbols.size != n_elements:
+        raise ValueError("Quantidade de símbolos Huffman incompatível.")
+    return symbols
 
 
 def _quantize_delta_3level(delta: torch.Tensor) -> tuple:
