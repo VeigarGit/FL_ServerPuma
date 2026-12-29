@@ -384,6 +384,7 @@ Run `PYTHONPATH=src uv run python -m unittest discover -s tests -v` from the roo
 
 ## Commits and Pull Requests
 
+- Always notify the user of Git conflicts and list the affected files before resolving any conflict.
 - Edit `README.md` only when the user explicitly requests it.
 - Exclude experiment personalization from commits, including run IDs, encounter counts, epoch limits, and build toggles. Stage changes to supported arguments or behavior separately.
 
