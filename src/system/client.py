@@ -777,6 +777,15 @@ def run_centralized_client(
 
 def main():
     args = parse_args()
+    if args.mode == "decentralized" and "FL_V2V_CPU_THREADS" in os.environ:
+        torch.set_num_interop_threads(1)
+        torch.set_num_threads(int(os.environ["FL_V2V_CPU_THREADS"]))
+        logger.info(
+            "Cliente V2V %d: threads PyTorch intra-op=%d, inter-op=%d",
+            args.client_idx,
+            torch.get_num_threads(),
+            torch.get_num_interop_threads(),
+        )
     args.training_seed = args.seed + args.client_idx
     random.seed(args.training_seed)
     np.random.seed(args.training_seed)

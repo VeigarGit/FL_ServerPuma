@@ -31,6 +31,7 @@ SUMO_CFG="src/v2v_fl/maps/marambaia_recorte.sumocfg"
 RSU_CONFIG="src/v2v_fl/maps/rsu_config_marambaia_recorte.json"
 
 # Parâmetros específicos do V2V.
+V2V_CPU_THREADS="${V2V_CPU_THREADS:-auto}"  # auto ou inteiro positivo por veículo V2V.
 V2V_RADIUS=300
 V2V_MIN_CLIENTS=3
 V2V_MAX_ENCOUNTERS_PER_PAIR=0
@@ -55,6 +56,8 @@ fail() {
 (($# == 0)) || fail "Edite a CONFIGURAÇÃO no arquivo e execute sem argumentos."
 [[ "$MODEL" == cnn ]] || fail "MODEL deve ser cnn: a execução V2I suporta somente CNN."
 [[ "$BUILD" =~ ^[01]$ && "$GUI" =~ ^[01]$ ]] || fail "BUILD e GUI devem ser 0 ou 1."
+[[ "$V2V_CPU_THREADS" =~ ^(auto|[1-9][0-9]*)$ ]] \
+    || fail "V2V_CPU_THREADS deve ser auto ou um inteiro positivo."
 [[ "$V2V_DELTA_CODING" =~ ^[01]$ ]] || fail "V2V_DELTA_CODING deve ser 0 ou 1."
 [[ -n "$RUN_ID" ]] || RUN_ID="marambaia-recorte-$(date +%Y%m%d-%H%M%S)-$$"
 [[ "$SUMO_CFG" == /* ]] || SUMO_CFG="$PROJECT_ROOT/$SUMO_CFG"
@@ -115,6 +118,7 @@ common_args=(
     --strategy "$STRATEGY" --rank "$RANK" --paca "$PACA"
 )
 v2v_args=(
+    --cpu-threads "$V2V_CPU_THREADS"
     --radius "$V2V_RADIUS" --min-clients "$V2V_MIN_CLIENTS"
     --max-encounters-per-pair "$V2V_MAX_ENCOUNTERS_PER_PAIR"
     --min-contact-time "$V2V_MIN_CONTACT_TIME" --exchange-timeout "$V2V_EXCHANGE_TIMEOUT"

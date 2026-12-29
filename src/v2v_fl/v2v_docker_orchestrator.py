@@ -36,6 +36,7 @@ from utils.model_utils import (  # noqa: E402
     write_json_atomic,
 )
 from utils.v2v_delta import select_base_encounter  # noqa: E402
+from v2v_fl.cpu_threads import available_cpus, parse_threads, threads_per_client  # noqa: E402
 
 # ── Logging ───────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -526,6 +527,18 @@ def run_orchestrator(args: argparse.Namespace) -> None:
     if delta_coding and args.model != "cnn":
         raise ValueError("Delta Coding requer V2V com CNN.")
     args.delta_scheme = "ternary_ota_lhdq" if delta_coding else None
+    args.cpu_available = available_cpus()
+    args.cpu_threads_per_client = threads_per_client(
+        args.cpu_threads, args.total_clients, args.cpu_available
+    )
+    args.cpu_interop_threads = 1
+    log.info(
+        "V2V: %d CPUs disponíveis, %d clientes, %d threads por cliente (pedido=%s)",
+        args.cpu_available,
+        args.total_clients,
+        args.cpu_threads_per_client,
+        args.cpu_threads,
+    )
     run_id, run_dir, encounters_dir = prepare_run(PROJECT_ROOT, "v2v", args)
     log.info("Resultados desta execução: %s", run_dir)
 
@@ -552,6 +565,7 @@ def run_orchestrator(args: argparse.Namespace) -> None:
         seed=getattr(args, "seed", 42),
         dataset_dir=getattr(args, "dataset_dir", None),
         delta_coding=delta_coding,
+        cpu_threads=args.cpu_threads_per_client,
     )
 
     # Contadores e estado da simulacao
@@ -1032,6 +1046,12 @@ def main():
     parser.add_argument("--dataset-dir", type=Path, help="Diretório das partições dentro de src/dataset")
     parser.add_argument("--run-id", help="ID da execução; padrão: UUID")
     parser.add_argument("--exchange-timeout", type=float, default=600.0)
+    parser.add_argument(
+        "--cpu-threads",
+        type=parse_threads,
+        default="auto",
+        help="Threads por cliente V2V (auto divide CPUs por clientes e limita a 1–4).",
+    )
     parser.add_argument("--delta-coding", action="store_true", help="Ativa deltas ternários OTA no uplink e LHDQ no downlink V2V com CNN")
     args = parser.parse_args()
     if args.delta_coding and args.model != "cnn":

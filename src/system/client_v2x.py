@@ -677,6 +677,8 @@ def _handle_v2v_encounter(
         aggregator_id = find_medoid(positions)
         is_aggregator = args.client_idx == aggregator_id
         metrics["is_aggregator"] = is_aggregator
+        metrics["cpu_threads_per_client"] = torch.get_num_threads()
+        metrics["cpu_interop_threads"] = torch.get_num_interop_threads()
 
         logger.info(
             f"Client {args.client_idx}: [D-PSGD] Encontro {enc_id} detectado! ETC={etc_seconds}s."

@@ -10,11 +10,17 @@ Use --project-directory apontando para a raiz ao executar docker compose.
 
 import argparse
 import math
+import sys
 from pathlib import Path
 
 import yaml
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT / "src") not in sys.path:
+    sys.path.append(str(PROJECT_ROOT / "src"))
+
+from v2v_fl.cpu_threads import parse_threads, threads_per_client  # noqa: E402
+
 COMPOSE_FILES = {mode: f"docker-compose.{mode}.yml" for mode in ("v2v", "v2i")}
 CONTAINER_RESULTS = "/app/src/results"
 CONTAINER_RSU_CONFIG = "/app/rsu_config.json"
@@ -43,6 +49,7 @@ def generate(
     seed: int = 42,
     dataset_dir: Path | None = None,
     delta_coding: bool = False,
+    cpu_threads: str | int = "auto",
 ) -> str:
     """Grava o Compose do modo escolhido e retorna seu caminho absoluto.
 
@@ -94,6 +101,16 @@ def generate(
         "PYTHONHASHSEED": str(seed),
         "PYTHONPATH": "/app/src/system:/app/src",
     }
+    if mode == "v2v":
+        threads = threads_per_client(cpu_threads, len(client_indices))
+        for key in (
+            "FL_V2V_CPU_THREADS",
+            "OMP_NUM_THREADS",
+            "MKL_NUM_THREADS",
+            "OPENBLAS_NUM_THREADS",
+            "NUMEXPR_NUM_THREADS",
+        ):
+            environment[key] = str(threads)
     labels = {
         "com.docker-tc.enabled": "1",
         "com.docker-tc.limit": "100mbit",
@@ -276,6 +293,12 @@ def main() -> None:
     parser.add_argument("--rsu-config", type=Path)
     parser.add_argument("--exchange-timeout", type=float, default=300.0)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--cpu-threads",
+        type=parse_threads,
+        default="auto",
+        help="Threads de cálculo por veículo V2V (auto ou inteiro positivo).",
+    )
     parser.add_argument("--delta-coding", action="store_true", help="Ativa deltas ternários OTA no uplink e LHDQ no downlink V2V com CNN")
     parser.add_argument("--results-dir", type=Path)
     parser.add_argument("--encounters-dir", type=Path)
@@ -306,6 +329,7 @@ def main() -> None:
                 rsu_config=args.rsu_config,
                 exchange_timeout=args.exchange_timeout,
                 seed=args.seed,
+                cpu_threads=args.cpu_threads,
                 delta_coding=args.delta_coding and mode == "v2v",
                 results_dir=args.results_dir,
                 encounters_dir=args.encounters_dir,
