@@ -30,6 +30,13 @@ PACA=12
 SUMO_CFG="src/v2v_fl/maps/marambaia_recorte.sumocfg"
 RSU_CONFIG="src/v2v_fl/maps/rsu_config_marambaia_recorte.json"
 
+# TC/NetEm na saída de cada interface (V2V).
+V2V_NETWORK_ENABLED="${V2V_NETWORK_ENABLED:-1}"
+V2V_BANDWIDTH_MBIT="${V2V_BANDWIDTH_MBIT:-100}"
+V2V_DELAY_MS="${V2V_DELAY_MS:-5}"
+V2V_JITTER_MS="${V2V_JITTER_MS:-2}"
+V2V_LOSS_PERCENT="${V2V_LOSS_PERCENT:-3}"
+
 # Parâmetros específicos do V2V.
 V2V_CPU_THREADS="${V2V_CPU_THREADS:-auto}"  # auto ou inteiro positivo por veículo V2V.
 V2V_RADIUS=300
@@ -38,6 +45,17 @@ V2V_MAX_ENCOUNTERS_PER_PAIR=0
 V2V_MIN_CONTACT_TIME=9
 V2V_EXCHANGE_TIMEOUT=400
 V2V_DELTA_CODING=1              # 1: deltas ternários OTA no upload; LHDQ no resultado V2V.
+
+# TC/NetEm na saída de cada interface (V2I).
+V2I_NETWORK_ENABLED="${V2I_NETWORK_ENABLED:-1}"
+V2I_CLIENT_BANDWIDTH_MBIT="${V2I_CLIENT_BANDWIDTH_MBIT:-100}"
+V2I_CLIENT_DELAY_MS="${V2I_CLIENT_DELAY_MS:-5}"
+V2I_CLIENT_JITTER_MS="${V2I_CLIENT_JITTER_MS:-2}"
+V2I_CLIENT_LOSS_PERCENT="${V2I_CLIENT_LOSS_PERCENT:-3}"
+V2I_RSU_BANDWIDTH_MBIT="${V2I_RSU_BANDWIDTH_MBIT:-1000}"
+V2I_RSU_DELAY_MS="${V2I_RSU_DELAY_MS:-2}"
+V2I_RSU_JITTER_MS="${V2I_RSU_JITTER_MS:-1}"
+V2I_RSU_LOSS_PERCENT="${V2I_RSU_LOSS_PERCENT:-0.5}"
 
 # Parâmetros específicos do V2I.
 V2I_MIN_CLIENTS=3              # Mínimo de veículos viáveis por encontro na mesma RSU.
@@ -118,6 +136,11 @@ common_args=(
     --strategy "$STRATEGY" --rank "$RANK" --paca "$PACA"
 )
 v2v_args=(
+    --network-enabled "$V2V_NETWORK_ENABLED"
+    --bandwidth-mbit "$V2V_BANDWIDTH_MBIT"
+    --delay-ms "$V2V_DELAY_MS"
+    --jitter-ms "$V2V_JITTER_MS"
+    --loss-percent "$V2V_LOSS_PERCENT"
     --cpu-threads "$V2V_CPU_THREADS"
     --radius "$V2V_RADIUS" --min-clients "$V2V_MIN_CLIENTS"
     --max-encounters-per-pair "$V2V_MAX_ENCOUNTERS_PER_PAIR"
@@ -127,6 +150,15 @@ if ((V2V_DELTA_CODING)); then
     v2v_args+=(--delta-coding)
 fi
 v2i_args=(
+    --network-enabled "$V2I_NETWORK_ENABLED"
+    --bandwidth-mbit "$V2I_CLIENT_BANDWIDTH_MBIT"
+    --delay-ms "$V2I_CLIENT_DELAY_MS"
+    --jitter-ms "$V2I_CLIENT_JITTER_MS"
+    --loss-percent "$V2I_CLIENT_LOSS_PERCENT"
+    --rsu-bandwidth-mbit "$V2I_RSU_BANDWIDTH_MBIT"
+    --rsu-delay-ms "$V2I_RSU_DELAY_MS"
+    --rsu-jitter-ms "$V2I_RSU_JITTER_MS"
+    --rsu-loss-percent "$V2I_RSU_LOSS_PERCENT"
     --min-clients "$V2I_MIN_CLIENTS"
     --rsu-config "$RSU_CONFIG" --min-contact-time "$V2I_MIN_CONTACT_TIME"
     --exchange-timeout "$V2I_EXCHANGE_TIMEOUT" --evaluation-timeout "$V2I_EVALUATION_TIMEOUT"

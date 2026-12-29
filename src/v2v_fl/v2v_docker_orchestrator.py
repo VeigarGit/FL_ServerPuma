@@ -37,6 +37,7 @@ from utils.model_utils import (  # noqa: E402
 )
 from utils.v2v_delta import select_base_encounter  # noqa: E402
 from v2v_fl.cpu_threads import available_cpus, parse_threads, threads_per_client  # noqa: E402
+from v2v_fl.network.traffic_control import TrafficControl, add_network_arguments  # noqa: E402
 
 # ── Logging ───────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -539,6 +540,7 @@ def run_orchestrator(args: argparse.Namespace) -> None:
         args.cpu_threads_per_client,
         args.cpu_threads,
     )
+    network = TrafficControl(args, "v2v")
     run_id, run_dir, encounters_dir = prepare_run(PROJECT_ROOT, "v2v", args)
     log.info("Resultados desta execução: %s", run_dir)
 
@@ -547,6 +549,7 @@ def run_orchestrator(args: argparse.Namespace) -> None:
 
     compose_file = compose_generate(
         client_indices=client_indices,
+        network_enabled=network.enabled,
         dataset=args.dataset,
         rounds=3,
         prune=args.prune,
@@ -586,6 +589,7 @@ def run_orchestrator(args: argparse.Namespace) -> None:
     try:
         if not docker_compose_up(compose_file, PROJECT_ROOT, build=args.build):
             raise RuntimeError("Falha ao iniciar os clientes V2V.")
+        network.setup(compose_file, run_dir, client_indices)
 
         # ── PASSO 3: Warmup ──────────────────────────────────────────────────
         # Esperar os conteineres Docker inicializarem completamente.
@@ -759,6 +763,7 @@ def run_orchestrator(args: argparse.Namespace) -> None:
                             c_indices, reference_histories
                         )
 
+                    network_before = network.snapshot(c_indices)
                     exchange_start = time.monotonic()
                     # Escrita ATOMICA do JSON (write-to-temp + rename)
                     encounter_data["published_monotonic"] = time.monotonic()
@@ -825,6 +830,7 @@ def run_orchestrator(args: argparse.Namespace) -> None:
                         details["total_time"] = time.monotonic() - exchange_start
                         details["exchange_time"] = details["total_time"]
 
+                    network.finish(details, network_before, c_indices)
                     log.info("SUMO RETOMADO.")
 
                     if encounter_count >= args.encounters:
@@ -1053,6 +1059,7 @@ def main():
         help="Threads por cliente V2V (auto divide CPUs por clientes e limita a 1–4).",
     )
     parser.add_argument("--delta-coding", action="store_true", help="Ativa deltas ternários OTA no uplink e LHDQ no downlink V2V com CNN")
+    add_network_arguments(parser, "v2v")
     args = parser.parse_args()
     if args.delta_coding and args.model != "cnn":
         parser.error("--delta-coding requer CNN.")

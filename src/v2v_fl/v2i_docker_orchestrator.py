@@ -58,6 +58,7 @@ from utils.model_utils import (  # noqa: E402
     summarize_encounter_metrics,
     write_json_atomic,
 )
+from v2v_fl.network.traffic_control import TrafficControl, add_network_arguments  # noqa: E402
 from v2v_fl.over_the_air.ota_aggregation import (  # noqa: E402
     DEFAULT_OTA_BANDWIDTH_HZ,
     DEFAULT_OTA_EPSILON,
@@ -556,6 +557,7 @@ def run_orchestrator(args: argparse.Namespace) -> None:
     log.info("=" * 60)
 
     # Cada execução preserva os resultados e sinais das anteriores.
+    network = TrafficControl(args, "v2i")
     run_id, run_dir, encounters_dir = prepare_run(PROJECT_ROOT, "v2i", args)
     log.info("Resultados desta execução: %s", run_dir)
 
@@ -564,6 +566,7 @@ def run_orchestrator(args: argparse.Namespace) -> None:
 
     compose_file = compose_generate(
         client_indices=client_indices,
+        network_enabled=network.enabled,
         dataset=args.dataset,
         rounds=3,
         prune=args.prune,
@@ -603,6 +606,7 @@ def run_orchestrator(args: argparse.Namespace) -> None:
     try:
         if not docker_compose_up(compose_file, PROJECT_ROOT, build=args.build):
             raise RuntimeError("Falha ao iniciar os veículos e o serviço de RSUs.")
+        network.setup(compose_file, run_dir, client_indices)
         if args.warmup > 0:
             log.info("Aguardando %ds de warmup...", args.warmup)
             time.sleep(args.warmup)
@@ -726,6 +730,7 @@ def run_orchestrator(args: argparse.Namespace) -> None:
                 }
 
                 # O relógio total inclui controle, protocolo e avaliação dos clientes.
+                network_before = network.snapshot(c_indices)
                 exchange_start = time.monotonic()
                 # Escrita atômica do JSON
                 encounter_data["published_monotonic"] = time.monotonic()
@@ -826,6 +831,7 @@ def run_orchestrator(args: argparse.Namespace) -> None:
                     if status is not None:
                         details["server_protocol_time"] = status["exchange_time"]
 
+                network.finish(details, network_before, c_indices)
                 log.info("SUMO RETOMADO.")
 
                 # Não iniciar uma época adicional depois do último encontro.
@@ -1064,6 +1070,7 @@ def main():
 
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--dataset-dir", type=Path, help="Diretório das partições dentro de src/dataset")
+    add_network_arguments(parser, "v2i")
     args = parser.parse_args()
     if not 0 <= args.ota_epsilon < 1:
         parser.error("--ota-epsilon deve estar no intervalo [0, 1).")

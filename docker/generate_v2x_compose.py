@@ -50,13 +50,13 @@ def generate(
     dataset_dir: Path | None = None,
     delta_coding: bool = False,
     cpu_threads: str | int = "auto",
+    network_enabled: bool = False,
 ) -> str:
     """Grava o Compose do modo escolhido e retorna seu caminho absoluto.
 
     Os clientes preservam as reservas de GPU e os parâmetros de treinamento.
-    O V2I acrescenta um rsu-service em CPU, na mesma rede docker-tc. O serviço
+    O V2I acrescenta um rsu-service em CPU, na mesma rede v2x. O serviço
     reutiliza a imagem dos clientes e monta a configuração das RSUs para leitura.
-    A rede mantém os valores existentes: 100 Mbit/s, 5 ms e 3% de perda.
     """
     if mode not in COMPOSE_FILES:
         raise ValueError("mode deve ser 'v2v' ou 'v2i'.")
@@ -111,12 +111,6 @@ def generate(
             "NUMEXPR_NUM_THREADS",
         ):
             environment[key] = str(threads)
-    labels = {
-        "com.docker-tc.enabled": "1",
-        "com.docker-tc.limit": "100mbit",
-        "com.docker-tc.delay": "5ms",
-        "com.docker-tc.loss": "3%",
-    }
     services = {}
     for index, client_idx in enumerate(client_indices):
         command = [
@@ -183,8 +177,7 @@ def generate(
                     }
                 }
             },
-            "networks": ["docker-tc"],
-            "labels": labels,
+            "networks": ["v2x"],
             "command": command,
         }
         if mode == "v2i":
@@ -220,8 +213,7 @@ def generate(
                     "read_only": True,
                 },
             ],
-            "networks": ["docker-tc"],
-            "labels": labels,
+            "networks": ["v2x"],
             "command": [
                 "python",
                 "-m",
@@ -263,10 +255,14 @@ def generate(
             },
         }
 
+    if network_enabled:
+        for service in services.values():
+            service["cap_add"] = ["NET_ADMIN"]
+
     document = {
         "name": f"fl-{mode}",
         "services": services,
-        "networks": {"docker-tc": {"driver": "bridge"}},
+        "networks": {"v2x": {"driver": "bridge"}},
     }
     compose_path = PROJECT_ROOT / "docker" / COMPOSE_FILES[mode]
     compose_path.write_text(yaml.safe_dump(document, sort_keys=False, allow_unicode=True))
