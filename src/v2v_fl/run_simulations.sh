@@ -7,14 +7,14 @@ PROJECT_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 # CONFIGURAÇÃO — edite os valores abaixo e execute o arquivo sem argumentos.
 # Parâmetros compartilhados pelas duas simulações.
 DATASET="Cifar10"
-DATASET_PROFILES=("alpha01" "alpha1")
-DATASET_DIRS=("src/dataset/Cifar10" "src/dataset/Cifar10_alpha1")
+DATASET_PROFILES=("alpha01")
+DATASET_DIRS=("src/dataset/Cifar10")
 TOTAL_CLIENTS=10
-ENCOUNTERS=30
+ENCOUNTERS=40
 SEED=36
-RUN_ID="new-simu"                    # Prefixo; vazio gera um ID para as quatro execuções.
-MAX_EPOCHS=30                # 0: sem limite adicional ao número de encontros.
-BUILD=0                     # Reconstrói somente na primeira execução V2V.
+RUN_ID="simulacao-tc-netem"                    # Prefixo; vazio gera um ID para as quatro execuções.
+MAX_EPOCHS=40                # 0: sem limite adicional ao número de encontros.
+BUILD=1                     # Reconstrói somente na primeira execução V2V.
 GUI=0                          # 1: abre a interface gráfica do SUMO.
 WARMUP=30
 COOLDOWN=15
@@ -27,15 +27,15 @@ STRATEGY="lora"
 RANK=8
 PACA=12
 # Caminhos relativos à raiz do projeto ou caminhos absolutos.
-SUMO_CFG="src/v2v_fl/maps/marambaia_recorte.sumocfg"
-RSU_CONFIG="src/v2v_fl/maps/rsu_config_marambaia_recorte.json"
+SUMO_CFG="src/v2v_fl/maps/marambaia_diverso.sumocfg"
+RSU_CONFIG="src/v2v_fl/maps/rsu_config_marambaia_uniforme.json"
 
 # TC/NetEm na saída de cada interface (V2V).
 V2V_NETWORK_ENABLED="${V2V_NETWORK_ENABLED:-1}"
 V2V_BANDWIDTH_MBIT="${V2V_BANDWIDTH_MBIT:-100}"
 V2V_DELAY_MS="${V2V_DELAY_MS:-5}"
 V2V_JITTER_MS="${V2V_JITTER_MS:-2}"
-V2V_LOSS_PERCENT="${V2V_LOSS_PERCENT:-3}"
+V2V_LOSS_PERCENT="${V2V_LOSS_PERCENT:-2}"
 
 # Parâmetros específicos do V2V.
 V2V_CPU_THREADS="${V2V_CPU_THREADS:-auto}"  # auto ou inteiro positivo por veículo V2V.
@@ -55,7 +55,7 @@ V2I_CLIENT_LOSS_PERCENT="${V2I_CLIENT_LOSS_PERCENT:-3}"
 V2I_RSU_BANDWIDTH_MBIT="${V2I_RSU_BANDWIDTH_MBIT:-1000}"
 V2I_RSU_DELAY_MS="${V2I_RSU_DELAY_MS:-2}"
 V2I_RSU_JITTER_MS="${V2I_RSU_JITTER_MS:-1}"
-V2I_RSU_LOSS_PERCENT="${V2I_RSU_LOSS_PERCENT:-0.5}"
+V2I_RSU_LOSS_PERCENT="${V2I_RSU_LOSS_PERCENT:-1}"
 
 # Parâmetros específicos do V2I.
 V2I_MIN_CLIENTS=3              # Mínimo de veículos viáveis por encontro na mesma RSU.
