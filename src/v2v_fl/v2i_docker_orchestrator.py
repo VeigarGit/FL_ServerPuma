@@ -97,7 +97,7 @@ DEFAULT_RSU_HOST = "rsu-service"
 DEFAULT_RSU_PORT = 9000
 
 # Raiz do projeto (FL_ServerPuma/)
-compose_generate = run_path(str(PROJECT_ROOT / "docker/generate_v2v_compose.py"))["generate"]
+compose_generate = run_path(str(PROJECT_ROOT / "docker/generate_v2x_compose.py"))["generate"]
 
 
 # ── Estruturas de Dados ──────────────────────────────────────────────────────

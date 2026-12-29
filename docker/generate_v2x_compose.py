@@ -1,7 +1,7 @@
 """Gera os Composes V2V (veículos) e V2I (veículos + serviço único de RSUs).
 
 Na raiz do projeto:
-    uv run python docker/generate_v2v_compose.py --clients 2 --dataset MNIST
+    uv run python docker/generate_v2x_compose.py --clients 2 --dataset MNIST
 
 Sem --mode, grava ambos os arquivos em docker/. Os orquestradores chamam
 generate(mode="v2v" ou "v2i") para atualizar somente o Compose utilizado.

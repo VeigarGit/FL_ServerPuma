@@ -31,7 +31,7 @@ FL_ServerPuma/
 │   ├── dockerfile.server           # Imagem CPU para servidor centralizado e RSU V2I
 │   ├── dockerfile.client           # Imagem CUDA 11.8 / PyTorch para clientes FL
 │   ├── generate_compose.py         # Gerador de docker-compose.generated.yml (centralizado + docker-tc)
-│   ├── generate_v2v_compose.py     # Gerador de compose para clientes V2V descentralizados
+│   ├── generate_v2x_compose.py     # Gerador de Compose V2V e V2I
 │   └── build-optimized.sh          # Script de build com BuildKit das imagens Docker
 └── src/
     ├── system/                     # Motor principal de FL (Server, Client, Modelos, Scripts)
