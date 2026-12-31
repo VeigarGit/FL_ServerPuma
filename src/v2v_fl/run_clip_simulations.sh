@@ -4,28 +4,28 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 
-# CONFIGURAÇÃO — edite os valores abaixo e execute o arquivo sem argumentos.
+# Edite os valores abaixo e execute o arquivo sem argumentos.
 # Parâmetros compartilhados pelas duas simulações.
-DATASET="Cifar10"
+DATASET="OxfordPets"
 DATASET_PROFILES=("alpha01")
-DATASET_DIRS=("src/dataset/Cifar10")
+DATASET_DIRS=("src/dataset/OxfordPets")
 TOTAL_CLIENTS=10
 ENCOUNTERS=40
 SEED=36
-RUN_ID="simulacao-tc-netem"                    # Prefixo; vazio gera um ID para as quatro execuções.
+RUN_ID=""                    # Vazio gera um prefixo único por execução.
 MAX_EPOCHS=40                # 0: sem limite adicional ao número de encontros.
 BUILD=1                     # Reconstrói somente na primeira execução V2V.
 GUI=0                          # 1: abre a interface gráfica do SUMO.
 WARMUP=30
+TRAINING_TIMEOUT=1200          # Segundos por época, incluindo a inicialização na primeira.
 COOLDOWN=15
 STEP_LENGTH=1.0
-ALA=1                          # 0: habilitado; 1: desabilitado.
-PRUNE=1                        # 0: habilitado; 1: desabilitado.
-MODEL="cnn"
+MODEL="clip"
 CONFIG="lora_clip/train_config.yml"
 STRATEGY="lora"
 RANK=8
 PACA=12
+BATCH_SIZE=16
 # Caminhos relativos à raiz do projeto ou caminhos absolutos.
 SUMO_CFG="src/v2v_fl/maps/marambaia_diverso.sumocfg"
 RSU_CONFIG="src/v2v_fl/maps/rsu_config_marambaia_uniforme.json"
@@ -72,12 +72,16 @@ fail() {
 }
 
 (($# == 0)) || fail "Edite a CONFIGURAÇÃO no arquivo e execute sem argumentos."
-[[ "$MODEL" == cnn ]] || fail "MODEL deve ser cnn: a execução V2I suporta somente CNN."
+[[ "$MODEL" == clip && "$DATASET" == OxfordPets && "$STRATEGY" == lora ]] \
+    || fail "Use CLIP com OxfordPets e LoRA."
+[[ "$RANK" =~ ^[1-9][0-9]*$ && "$BATCH_SIZE" =~ ^[1-9][0-9]*$ ]] \
+    || fail "RANK e BATCH_SIZE devem ser inteiros positivos."
+[[ "$PACA" =~ ^([1-9]|1[0-2])$ ]] || fail "PACA deve estar entre 1 e 12."
 [[ "$BUILD" =~ ^[01]$ && "$GUI" =~ ^[01]$ ]] || fail "BUILD e GUI devem ser 0 ou 1."
 [[ "$V2V_CPU_THREADS" =~ ^(auto|[1-9][0-9]*)$ ]] \
     || fail "V2V_CPU_THREADS deve ser auto ou um inteiro positivo."
 [[ "$V2V_DELTA_CODING" =~ ^[01]$ ]] || fail "V2V_DELTA_CODING deve ser 0 ou 1."
-[[ -n "$RUN_ID" ]] || RUN_ID="marambaia-recorte-$(date +%Y%m%d-%H%M%S)-$$"
+[[ -n "$RUN_ID" ]] || RUN_ID="clip-$(date +%Y%m%d-%H%M%S)-$$"
 [[ "$SUMO_CFG" == /* ]] || SUMO_CFG="$PROJECT_ROOT/$SUMO_CFG"
 [[ "$RSU_CONFIG" == /* ]] || RSU_CONFIG="$PROJECT_ROOT/$RSU_CONFIG"
 [[ -f "$SUMO_CFG" ]] || fail "Arquivo SUMO não encontrado: $SUMO_CFG"
@@ -131,8 +135,9 @@ uv run python -m v2v_fl.validate_mobility \
 common_args=(
     --dataset "$DATASET" --total-clients "$TOTAL_CLIENTS" --encounters "$ENCOUNTERS"
     --seed "$SEED" --max-epochs "$MAX_EPOCHS" --sumo-cfg "$SUMO_CFG"
+    --training-timeout "$TRAINING_TIMEOUT"
     --warmup "$WARMUP" --cooldown "$COOLDOWN" --step-length "$STEP_LENGTH"
-    --ala "$ALA" --prune "$PRUNE" --model "$MODEL" --config "$CONFIG"
+    --batch-size "$BATCH_SIZE" --model "$MODEL" --config "$CONFIG"
     --strategy "$STRATEGY" --rank "$RANK" --paca "$PACA"
 )
 v2v_args=(
@@ -201,14 +206,11 @@ run_simulation() {
 
 report_args=()
 run_and_report() {
-    local mode="$1" status=0
-    run_simulation "$@" || status=$?
+    local mode="$1"
+    run_simulation "$@" || return $?
     report_args+=(--run-dir "$PROJECT_ROOT/src/results/runs/$mode/$current_run_id")
-    if ! uv run python -m v2v_fl.experiment_report "${report_args[@]}" \
-        --output-dir "$comparison_dir" --require-complete; then
-        ((status)) || status=1
-    fi
-    return "$status"
+    uv run python -m v2v_fl.experiment_report "${report_args[@]}" \
+        --output-dir "$comparison_dir" --require-complete
 }
 
 build_pending="$BUILD"
