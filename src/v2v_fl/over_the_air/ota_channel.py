@@ -219,24 +219,15 @@ def build_channel_matrices(
 
 # ── Ruído do Receptor ────────────────────────────────────────────────────────
 
-def compute_noise_variance(bandwidth_hz: float = 100e3) -> float:
+def compute_noise_variance(
+    bandwidth_hz: float = 100e3, noise_figure_db: float = 50.0
+) -> float:
     """Calcula a variância do ruído térmico a partir da largura de banda.
 
-    Usa o modelo de ruído térmico do código original:
-      noise_variance_dB = 10 - 174 + 40 + 10·log10(bandwidth) - 30
-
-    Onde:
-      - -174 dBm/Hz: densidade espectral de potência do ruído térmico (kT)
-      - +40 dB: figura de ruído do receptor
-      - +10·log10(B): efeito da largura de banda
-
-    Args:
-        bandwidth_hz: Largura de banda do canal em Hz. Default: 100 kHz.
-
-    Returns:
-        Variância do ruído em escala linear (Watts).
+    Densidade de -174 dBm/Hz integrada na banda em Hz, convertida para watts.
+    O padrão de 50 dB preserva os termos +10 e +40 do modo legacy.
     """
-    noise_var_db = 10 - 174 + 40 + 10 * np.log10(bandwidth_hz) - 30
+    noise_var_db = -174 + noise_figure_db + 10 * np.log10(bandwidth_hz) - 30
     noise_var_linear = np.power(10.0, noise_var_db / 10.0)
 
     logger.debug(
@@ -376,7 +367,7 @@ def distances_from_positions(
     logger.debug(
         "Distâncias ao aggregator %d: %s",
         aggregator_id,
-        {cid: f"{d:.1f}m" for cid, d in zip(transmitter_ids, distances)},
+        {cid: f"{d:.1f}m" for cid, d in zip(transmitter_ids, distances, strict=True)},
     )
 
     return transmitter_ids, distances

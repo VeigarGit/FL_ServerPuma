@@ -48,6 +48,7 @@ from v2v_fl.over_the_air.ota_aggregation import (
     DEFAULT_OTA_EPSILON,
     ota_aggregate,
 )
+from v2v_fl.over_the_air.power_control import PowerControl
 
 logger = logging.getLogger(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -97,6 +98,7 @@ class Encounter:
     timeout: float
     epsilon: float
     bandwidth_hz: float
+    control: PowerControl = PowerControl(method="legacy")
     started: float = field(default_factory=time.monotonic)
     weights: dict[int, dict] = field(default_factory=dict)
     train_samples: dict[int, int] = field(default_factory=dict)
@@ -197,6 +199,7 @@ class RSUServer(socketserver.ThreadingTCPServer):
                 ),
             ),
             epsilon=epsilon,
+            control=PowerControl.from_encounter(data),
             bandwidth_hz=finite_number(
                 data.get("ota_bandwidth_hz", DEFAULT_OTA_BANDWIDTH_HZ),
                 "ota_bandwidth_hz",
@@ -320,6 +323,7 @@ class RSUServer(socketserver.ThreadingTCPServer):
                     train_samples=encounter.train_samples,
                     diagnostics=diagnostics,
                     epsilon=encounter.epsilon,
+                    control=encounter.control,
                     bandwidth_hz=encounter.bandwidth_hz,
                 )
             finally:

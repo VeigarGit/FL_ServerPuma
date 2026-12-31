@@ -64,6 +64,7 @@ from v2v_fl.over_the_air.ota_aggregation import (  # noqa: E402
     DEFAULT_OTA_BANDWIDTH_HZ,
     DEFAULT_OTA_EPSILON,
 )
+from v2v_fl.over_the_air.power_control import add_power_arguments, power_options  # noqa: E402
 
 # ── Logging ───────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -558,6 +559,8 @@ def run_orchestrator(args: argparse.Namespace) -> None:
     log.info("=" * 60)
 
     # Cada execução preserva os resultados e sinais das anteriores.
+    ota_control = power_options(args)
+    log.info("Controle OTA: %s", ota_control)
     configure_training(args, PROJECT_ROOT)
     network = TrafficControl(args, "v2i")
     run_id, run_dir, encounters_dir = prepare_run(PROJECT_ROOT, "v2i", args)
@@ -721,6 +724,7 @@ def run_orchestrator(args: argparse.Namespace) -> None:
 
                 # ── Montar sinal de encontro V2I ──────────────────────────
                 encounter_data = {
+                    "ota_control": ota_control,
                     "encounter_id": encounter_count,
                     "type": "v2i",
                     "rsu_id": rsu_id,
@@ -1082,6 +1086,7 @@ def main():
     parser.add_argument("--batch-size", type=int, help="Lote por veículo (CNN 32, CLIP 16).")
     parser.add_argument("--training-timeout", type=int, default=300, help="Segundos por época.")
     add_network_arguments(parser, "v2i")
+    add_power_arguments(parser)
     args = parser.parse_args()
     if not 0 <= args.ota_epsilon < 1:
         parser.error("--ota-epsilon deve estar no intervalo [0, 1).")

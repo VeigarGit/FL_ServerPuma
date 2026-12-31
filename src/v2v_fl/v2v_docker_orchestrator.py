@@ -39,6 +39,7 @@ from utils.v2v_delta import select_base_encounter  # noqa: E402
 from v2v_fl.clip_config import configure_training, verify_clip_initialization  # noqa: E402
 from v2v_fl.cpu_threads import available_cpus, parse_threads, threads_per_client  # noqa: E402
 from v2v_fl.network.traffic_control import TrafficControl, add_network_arguments  # noqa: E402
+from v2v_fl.over_the_air.power_control import add_power_arguments, power_options  # noqa: E402
 
 # ── Logging ───────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -539,6 +540,8 @@ def run_orchestrator(args: argparse.Namespace) -> None:
         args.cpu_threads_per_client,
         args.cpu_threads,
     )
+    ota_control = power_options(args)
+    log.info("Controle OTA: %s", ota_control)
     configure_training(args, PROJECT_ROOT)
     network = TrafficControl(args, "v2v")
     run_id, run_dir, encounters_dir = prepare_run(PROJECT_ROOT, "v2v", args)
@@ -748,6 +751,7 @@ def run_orchestrator(args: argparse.Namespace) -> None:
 
                     # Montar dados do encontro com ETC e Posições para os clientes usarem
                     encounter_data = {
+                        "ota_control": ota_control,
                         "encounter_id": encounter_count,
                         "run_id": run_id,
                         "type": "v2v",
@@ -1069,6 +1073,7 @@ def main():
     parser.add_argument("--batch-size", type=int, help="Lote por veículo (CNN 32, CLIP 16).")
     parser.add_argument("--training-timeout", type=int, default=300, help="Segundos por época.")
     add_network_arguments(parser, "v2v")
+    add_power_arguments(parser)
     args = parser.parse_args()
     if not math.isfinite(args.exchange_timeout) or args.exchange_timeout <= 0:
         parser.error("--exchange-timeout deve ser positivo e finito.")

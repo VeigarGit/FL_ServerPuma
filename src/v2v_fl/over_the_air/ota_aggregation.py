@@ -16,15 +16,18 @@ usando as matrizes de canal geradas por ``ota_channel.py``.
 
 import logging
 import math
+from dataclasses import asdict
 
 import numpy as np
 import torch
 
 from utils.network_utils import validate_train_samples
 from v2v_fl.over_the_air.ota_channel import build_channel_matrices, compute_noise_variance
+from v2v_fl.over_the_air.power_control import PowerControl, adaptive_precoding
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_CONTROL = PowerControl()
 DEFAULT_OTA_EPSILON = 0.1
 DEFAULT_OTA_BANDWIDTH_HZ = 100e3
 
@@ -76,6 +79,16 @@ def compute_weight_variance(
 
 # ── Passo 2: Beamforming MMSE ────────────────────────────────────────────────
 
+def _receive_direction(H_est: np.ndarray) -> np.ndarray:
+    # SVD para encontrar a direção principal do canal
+    # Vh[0, :] já é o conjugado do primeiro vetor singular à direita.
+    # Como a recepção usa H @ conj(f'), esta escolha maximiza o ganho conjunto.
+    _, _, Vh = np.linalg.svd(H_est, full_matrices=False)
+    f_prime = Vh[0, :]  # Shape: (n_antennas,)
+    f_prime = f_prime / np.linalg.norm(f_prime)  # Normalizar
+    return f_prime
+
+
 def mmse_beamforming(
     H_est: np.ndarray,
     weight_vars: np.ndarray,
@@ -107,12 +120,7 @@ def mmse_beamforming(
     """
     n_clients, n_antennas = H_est.shape
 
-    # SVD para encontrar a direção principal do canal
-    # Vh[0, :] já é o conjugado do primeiro vetor singular à direita.
-    # Como a recepção usa H @ conj(f'), esta escolha maximiza o ganho conjunto.
-    _, _, Vh = np.linalg.svd(H_est, full_matrices=False)
-    f_prime = Vh[0, :]  # Shape: (n_antennas,)
-    f_prime = f_prime / np.linalg.norm(f_prime)  # Normalizar
+    f_prime = _receive_direction(H_est)
 
     # Ganho efetivo do canal estimado após beamforming: f'ᴴ · h_k
     fh = H_est @ np.conjugate(f_prime)  # Shape: (n_clients,)
@@ -272,6 +280,7 @@ def ota_aggregate(
     diagnostics: dict | None = None,
     epsilon: float = DEFAULT_OTA_EPSILON,
     bandwidth_hz: float = DEFAULT_OTA_BANDWIDTH_HZ,
+    control: PowerControl = DEFAULT_CONTROL,
 ) -> dict:
     """FedAvg OTA por amostras de treino, com contribuição local opcional no V2V.
 
@@ -279,8 +288,8 @@ def ota_aggregate(
     na pré-codificação. apply_ota_channel divide pela soma dos q dos transmissores;
     ao multiplicar sua saída por sum(q_tx)/M e adicionar q_local*modelo_local/M,
     obtém-se sum(n_i*modelo_i)/sum(n) no canal perfeito. O desvio padrão do ruído
-    final é sqrt(noise_variance)*||f'||/M, independente das contagens de treino.
-    Com contagens iguais, reproduz a escala anterior nos dois modos.
+    final inclui o ganho comum de recepção no modo adaptativo. No modo legacy
+    esse ganho é unitário e não há limite de potência.
 
     No V2I todos transmitem e a RSU não possui modelo. No V2V local_client_id
     pertence a client_states, mas não transmite. rsu descreve o receptor em ambos.
@@ -327,22 +336,33 @@ def ota_aggregate(
     # Mesma distância mínima do V2V para evitar singularidade no path loss.
     distances = np.maximum(distances, 1.0)
     n_samples = np.array([q[c] for c in transmitter_ids])
-    H_est, H_true, _, _ = build_channel_matrices(
+    H_est, H_true, _, path_loss = build_channel_matrices(
         distances, n_antennas, n_samples, epsilon=epsilon,
     )
     tx_states = {c: client_states[c] for c in transmitter_ids}
     variances, _ = compute_weight_variance(tx_states)
     weight_vars = np.maximum([variances[c] for c in transmitter_ids], 1e-12)
-    f_prime, transmit_scalars = mmse_beamforming(H_est, weight_vars, n_samples)
+    receiver_gain = 1.0
+    if control.method == "legacy":
+        f_prime, transmit_scalars = mmse_beamforming(H_est, weight_vars, n_samples)
+        noise_variance = compute_noise_variance(bandwidth_hz)
+    else:
+        f_prime = _receive_direction(H_est)
+        # Erros independentes por antena e vetor receptor de norma unitária.
+        error_var = epsilon / path_loss
+        transmit_scalars, receiver_gain, ratio, modes = adaptive_precoding(
+            control, H_est @ f_prime.conj(), error_var, n_samples * np.sqrt(weight_vars)
+        )
+        noise_variance = compute_noise_variance(bandwidth_hz, control.noise_figure_db)
 
-    noise_variance = compute_noise_variance(bandwidth_hz)
+    # Escalar o vetor receptor aplica o mesmo ganho ao sinal e ao ruído.
     result = apply_ota_channel(
         state_dicts=tx_states,
         transmitter_ids=transmitter_ids,
         n_samples=n_samples,
         H_true=H_true,
         transmit_scalars=transmit_scalars,
-        f_prime=f_prime,
+        f_prime=f_prime * receiver_gain,
         noise_variance=noise_variance,
         weight_variances=weight_vars,
         diagnostics=diagnostics,
@@ -369,6 +389,14 @@ def ota_aggregate(
         reference_norm = math.sqrt(reference_squared)
         fh_est = H_est @ np.conjugate(f_prime)
         for i, item in enumerate(diagnostics["transmitters"]):
+            if control.method == "adaptive":
+                item.update(
+                    reliability=float(ratio[i]) if math.isfinite(ratio[i]) else None,
+                    regime=str(modes[i]),
+                    csi_error_variance=float(error_var[i]),
+                    tx_power_w=float(abs(transmit_scalars[i]) ** 2 * variances[item["client_id"]]
+                                     / weight_vars[i]),
+                )
             item.update(
                 estimated_gain_real=float(fh_est[i].real),
                 estimated_gain_imag=float(fh_est[i].imag),
@@ -377,7 +405,9 @@ def ota_aggregate(
                 effective_model_weight=float(item["effective_gain"] / M),
             )
         diagnostics.update(
-            schema_version=1,
+            schema_version=2,
+            ota_control=asdict(control),
+            receiver_gain=receiver_gain,
             aggregation="train_samples",
             train_samples={str(c): train_samples[c] for c in participant_ids},
             model_weights={str(c): float(q[c] / M) for c in participant_ids},

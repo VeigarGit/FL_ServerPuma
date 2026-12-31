@@ -36,6 +36,11 @@ V2V_LOSS_PERCENT="${V2V_LOSS_PERCENT:-2}"
 
 # Parâmetros específicos do V2V.
 V2V_CPU_THREADS="${V2V_CPU_THREADS:-auto}"  # auto ou inteiro positivo por veículo V2V.
+V2V_OTA_METHOD="adaptive"  # adaptive ou legacy (ignora os quatro ajustes abaixo)
+V2V_OTA_LOW=1              # Limiar inferior de confiabilidade (linear)
+V2V_OTA_HIGH=10            # Limiar superior de confiabilidade (linear)
+V2V_TX_POWER_DBM=23        # Teto médio por veículo
+V2V_NOISE_FIGURE_DB=7      # Figura de ruído do receptor
 V2V_RADIUS=300
 V2V_MIN_CLIENTS=3
 V2V_MAX_ENCOUNTERS_PER_PAIR=0
@@ -59,6 +64,11 @@ V2I_MIN_CLIENTS=3              # Mínimo de veículos viáveis por encontro na m
 V2I_MIN_CONTACT_TIME=9
 V2I_EXCHANGE_TIMEOUT=400
 V2I_EVALUATION_TIMEOUT=300
+V2I_OTA_METHOD="adaptive"  # adaptive ou legacy (ignora os quatro ajustes abaixo)
+V2I_OTA_LOW=1              # Limiar inferior de confiabilidade (linear)
+V2I_OTA_HIGH=10            # Limiar superior de confiabilidade (linear)
+V2I_TX_POWER_DBM=23        # Teto médio por veículo
+V2I_NOISE_FIGURE_DB=7      # Figura de ruído do receptor
 V2I_OTA_EPSILON=0.1
 V2I_OTA_BANDWIDTH_HZ=100000
 # FIM DA CONFIGURAÇÃO
@@ -133,6 +143,9 @@ common_args=(
     --ala "$ALA" --prune "$PRUNE" --model "$MODEL"
 )
 v2v_args=(
+    --ota-method "$V2V_OTA_METHOD"
+    --ota-low "$V2V_OTA_LOW" --ota-high "$V2V_OTA_HIGH"
+    --tx-power-dbm "$V2V_TX_POWER_DBM" --noise-figure-db "$V2V_NOISE_FIGURE_DB"
     --network-enabled "$V2V_NETWORK_ENABLED"
     --bandwidth-mbit "$V2V_BANDWIDTH_MBIT"
     --delay-ms "$V2V_DELAY_MS"
@@ -147,6 +160,9 @@ if ((V2V_DELTA_CODING)); then
     v2v_args+=(--delta-coding)
 fi
 v2i_args=(
+    --ota-method "$V2I_OTA_METHOD"
+    --ota-low "$V2I_OTA_LOW" --ota-high "$V2I_OTA_HIGH"
+    --tx-power-dbm "$V2I_TX_POWER_DBM" --noise-figure-db "$V2I_NOISE_FIGURE_DB"
     --network-enabled "$V2I_NETWORK_ENABLED"
     --bandwidth-mbit "$V2I_CLIENT_BANDWIDTH_MBIT"
     --delay-ms "$V2I_CLIENT_DELAY_MS"

@@ -669,6 +669,7 @@ def _handle_v2v_encounter(
     """
     from v2v_fl.over_the_air.ota_aggregation import ota_aggregate
     from v2v_fl.over_the_air.ota_channel import distances_from_positions, find_medoid
+    from v2v_fl.over_the_air.power_control import PowerControl
 
     receiver = None
     try:
@@ -803,6 +804,7 @@ def _handle_v2v_encounter(
                     },
                     train_samples=train_samples,
                     local_client_id=aggregator_id,
+                    control=PowerControl.from_encounter(encounter_data),
                     diagnostics=diagnostics,
                 )
                 if args.delta_coding:
