@@ -97,13 +97,14 @@ FL_ServerPuma/
         ├── v2v_docker_orchestrator.py # Orquestrador SUMO + Docker para V2V D-PSGD (eleição por Medoid)
         ├── v2i_docker_orchestrator.py # Orquestrador SUMO + Docker para V2I (handover entre RSUs fixas)
         ├── rsu_server.py           # Servidor TCP multi-RSU stateless em CPU (protocolo V2I v1)
-        ├── run_simulations.sh      # Suite automatizada de experimentos comparativos V2V vs V2I
+        ├── run_cnn_simulations.sh  # Simulações V2V e V2I com CNN
+        ├── run_clip_simulations.sh # Simulações V2V e V2I com CLIP e LoRA
         ├── experiment_report.py    # Consolidador de métricas e relatórios de experimentos V2X
         ├── validate_mobility.py    # Validador de conectividade e mobilidade da malha SUMO
         ├── over_the_air/
         │   ├── ota_channel.py      # Canal físico (COST-231 Hata, Rayleigh, CSI imperfeito, MMSE/MRC SVD)
         │   └── ota_aggregation.py  # Simulação OTA ponderada por amostras de treino + diagnóstico L2
-        ├── plot/                   # Scripts de visualização V2X (plot_v2v_accuracy.py, plot_exchange_time_.py)
+        ├── plot/                   # Scripts de visualização V2X (plot_all.py e plot_v2x_*.py)
         └── maps/                   # Topologias SUMO (marambaia e marambaia_recorte) e configs de RSUs
 ```
 
@@ -242,7 +243,7 @@ Definido em `src/utils/network_utils.py`. Toda mensagem usa um cabeçalho de **4
 - **Protocolo Validado V2I (`V2I_PROTOCOL_VERSION = 1` em `src/utils/network_utils.py`)**:
   - Healthcheck: `{"protocol_version": 1, "msg_type": "PING"}` $\rightarrow$ `PONG`.
   - Encontro: Cliente envia `UPLOAD` (validado contra `run_id`, `rsu_id`, `encounter_id`, `client_id`, `train_samples` e tensores densos finitos em CPU) $\rightarrow$ RSU responde `RESULT` (ou `ERROR`) $\rightarrow$ Cliente confirma aplicação local enviando `APPLIED` $\rightarrow$ RSU publica `rsu_status_enc_<id>.json` (`status: "COMPLETED"`).
-  - **Restrição atual**: O modo V2I suporta exclusivamente `--model cnn` (`client.py` valida e aborta caso contrário).
+  - **Restrição atual**: O modo V2I suporta `--model cnn` e `--model clip` (OxfordPets com LoRA e PaCA fixos). Com CLIP, apenas os fatores LoRA e o classificador participam da comunicação.
 
 ---
 
@@ -379,6 +380,8 @@ The launcher passes the client count positionally. CIFAR-10 accepts this argumen
 Use four spaces per indentation level and a 99-character line limit. Use `snake_case` for functions and variables and `PascalCase` for classes. Run `uvx ruff check src tests` to check imports, Python 3.11 compatibility, and other rules configured in `pyproject.toml`.
 
 ## Testing
+
+- Apague após o uso os testes criados durante a tarefa e seus resíduos, incluindo scripts temporários, caches, logs, resultados e contêineres de teste, inclusive em caso de falha. Preserve testes e dados preexistentes do usuário. Prefira diretórios temporários isolados.
 
 Run `PYTHONPATH=src uv run python -m unittest discover -s tests -v` from the root. The V2V delta tests run without Docker or a GPU. Follow `tests/test_v2v_delta.py` with `unittest.TestCase` classes and descriptive `test_*` methods in `test_*.py` files. Cover successful exchanges and failure cases when changing message handling. No coverage threshold is configured.
 

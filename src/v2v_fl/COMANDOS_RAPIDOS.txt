@@ -3,11 +3,12 @@ Execute os comandos a partir da raiz do projeto.
 
 1. RODAR V2V E DEPOIS V2I
 
-Edite o bloco CONFIGURAÇÃO em src/v2v_fl/run_simulations.sh.
-O runner atual usa 10 clientes, alpha 1,0 e o mapa completo da Marambaia:
+Edite o bloco CONFIGURAÇÃO em src/v2v_fl/run_cnn_simulations.sh.
+Para CLIP com OxfordPets, edite e execute src/v2v_fl/run_clip_simulations.sh.
+O padrão usa 10 clientes, alpha 0,1 e o mapa completo da Marambaia:
 40 encontros no V2V e 40 no V2I.
 Use um RUN_ID novo ou deixe vazio para gerar automaticamente o prefixo.
-O sufixo atual é -alpha1. BUILD=1 reconstrói a imagem só na primeira execução.
+O sufixo padrão é -alpha01. BUILD=1 reconstrói a imagem só na primeira execução.
 O script valida os encontros no SUMO antes de iniciar o treinamento.
 Detalhes e reprodução do dataset: src/v2v_fl/RECORTE_MARAMBAIA.md.
 
@@ -18,7 +19,6 @@ Os dez carros partem em três regiões. Cada veículo recebe um par diferente
 entre cinco regiões e preferências próprias de caminho. As dez combinações
 de destinos são usadas uma vez cada, produzindo conjuntos de ruas distintos.
 Os raios, as velocidades e as regras de encontro foram preservados.
-RUN_ID atual: simu-diverso-01; altere-o antes de repetir uma execução completa.
 
 Para reproduzir as RSUs (seed 36), sem iniciar treinamento:
 
@@ -59,20 +59,24 @@ src/results/mobility/marambaia-diverso-dispersion.json.
 Esses números são da mobilidade SUMO, sem Docker nem treinamento. O cenário
 anterior (marambaia_disperso.*, marambaia_encontros.* e RSUs) foi preservado.
 
-bash src/v2v_fl/run_simulations.sh
+bash src/v2v_fl/run_cnn_simulations.sh
+
+Para CLIP com 10 clientes, gere as partições uma vez e execute o script dedicado.
+PYTHONPATH=src uv run python src/dataset/generate_OxfordPets.py noniid - dir 10
+bash src/v2v_fl/run_clip_simulations.sh
 
 Relatórios e logs: src/results/comparisons/<prefixo>/.
 O dataset original e os resultados anteriores são preservados.
 
 Se precisar das permissões do grupo Docker, use esta alternativa:
-sg docker -c "bash src/v2v_fl/run_simulations.sh"
+sg docker -c "bash src/v2v_fl/run_cnn_simulations.sh"
 
 2. COMPARAR ACURÁCIA, DADOS POR ENCONTRO E TEMPO DE TROCA
 
 Troque o ID abaixo pela execução que deseja analisar:
 PLOT_RUN_ID="validacao-ofc-4.0"
 
-uv run python src/v2v_fl/plot/plot_v2vXv2i.py \
+uv run python src/v2v_fl/plot/plot_all.py \
   --run-dir "src/results/runs/v2v/$PLOT_RUN_ID" \
   --run-dir "src/results/runs/v2i/$PLOT_RUN_ID" \
   --output-dir "src/v2v_fl/plot/$PLOT_RUN_ID"
@@ -80,11 +84,16 @@ uv run python src/v2v_fl/plot/plot_v2vXv2i.py \
 PDFs gerados: encounter_accuracy.pdf, encounter_data_transfer.pdf e
 encounter_exchange_time.pdf, na pasta src/v2v_fl/plot/<ID>/.
 
-3. GERAR SOMENTE O GRÁFICO DE ACURÁCIA
+3. GERAR UM GRÁFICO POR VEZ
 
-Use o mesmo PLOT_RUN_ID definido acima:
+Use o mesmo PLOT_RUN_ID definido acima. Escolha o arquivo conforme a métrica.
+- plot_v2x_accuracy.py para acurácia
+- plot_v2x_data_transfer.py para dados transferidos
+- plot_v2x_exchange_time.py para tempo de troca
 
-uv run python src/v2v_fl/plot/plot_v2v_accuracy.py \
+Cada arquivo tem opções de personalização no início. O plot_all.py usa essas mesmas opções.
+
+uv run python src/v2v_fl/plot/plot_v2x_accuracy.py \
   --run-dir "src/results/runs/v2v/$PLOT_RUN_ID" \
   --run-dir "src/results/runs/v2i/$PLOT_RUN_ID" \
   --output-dir "src/v2v_fl/plot/$PLOT_RUN_ID"
