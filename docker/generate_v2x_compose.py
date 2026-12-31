@@ -19,6 +19,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT / "src") not in sys.path:
     sys.path.append(str(PROJECT_ROOT / "src"))
 
+from v2v_fl.clip_config import CLIP_MODEL, prepare_clip_files, validate_clip  # noqa: E402
 from v2v_fl.cpu_threads import parse_threads, threads_per_client  # noqa: E402
 
 COMPOSE_FILES = {mode: f"docker-compose.{mode}.yml" for mode in ("v2v", "v2i")}
@@ -51,6 +52,8 @@ def generate(
     delta_coding: bool = False,
     cpu_threads: str | int = "auto",
     network_enabled: bool = False,
+    batch_size: int | None = None,
+    num_classes: int | None = None,
 ) -> str:
     """Grava o Compose do modo escolhido e retorna seu caminho absoluto.
 
@@ -60,8 +63,8 @@ def generate(
     """
     if mode not in COMPOSE_FILES:
         raise ValueError("mode deve ser 'v2v' ou 'v2i'.")
-    if delta_coding and (mode != "v2v" or model != "cnn"):
-        raise ValueError("Delta Coding requer V2V com CNN.")
+    if delta_coding and mode != "v2v":
+        raise ValueError("Delta Coding requer V2V.")
     if (
         not client_indices
         or any(type(index) is not int or index < 0 for index in client_indices)
@@ -111,6 +114,28 @@ def generate(
             "NUMEXPR_NUM_THREADS",
         ):
             environment[key] = str(threads)
+    if batch_size is None:
+        batch_size = 16 if model == "clip" else 32
+    if model not in ("cnn", "clip") or batch_size < 1:
+        raise ValueError("Informe CNN ou CLIP e um lote positivo.")
+    if model == "cnn" and dataset == "OxfordPets":
+        raise ValueError("No V2X, OxfordPets requer --model clip.")
+    clip_volumes = []
+    if model == "clip":
+        validate_clip(dataset, strategy, rank, paca, batch_size, ala)
+        if num_classes is not None and num_classes != 37:
+            raise ValueError("OxfordPets requer 37 classes.")
+        prune = 0
+        cfg_path = (PROJECT_ROOT / "src/system" / config).resolve()
+        if yaml.safe_load(cfg_path.read_text())["model"]["name"] != CLIP_MODEL:
+            raise ValueError(f"Use {CLIP_MODEL} com OxfordPets.")
+        config = "/app/clip_config.yml"
+        clip_volumes.append(f"{cfg_path}:{config}:ro")
+        for file in prepare_clip_files():
+            clip_volumes.append(f"{file.resolve(strict=True)}:/app/clip/{file.name}:ro")
+    client_env = environment.copy()
+    if model == "clip":
+        client_env["FL_CLIP_PATH"] = "/app/clip"
     services = {}
     for index, client_idx in enumerate(client_indices):
         command = [
@@ -132,15 +157,24 @@ def generate(
             exp_name,
             "--model",
             model,
-            "--config",
-            config,
-            "--strategy",
-            strategy,
-            "--rank",
-            str(rank),
-            "--paca",
-            str(paca),
+            "--batch-size",
+            str(batch_size),
         ]
+        if model == "clip":
+            command.extend(
+                [
+                    "--config",
+                    config,
+                    "--strategy",
+                    strategy,
+                    "--rank",
+                    str(rank),
+                    "--paca",
+                    str(paca),
+                    "--num-classes",
+                    str(num_classes or 37),
+                ]
+            )
         command.extend(
             [
                 "--execution-id",
@@ -165,9 +199,10 @@ def generate(
             "container_name": f"fl-client-{mode}-{index}",
             "restart": "no",
             "working_dir": "/app/src/system",
-            "environment": environment,
+            "environment": client_env,
             "volumes": [
                 "./src/dataset:/app/src/dataset",
+                *clip_volumes,
                 f"./src/results:{CONTAINER_RESULTS}",
             ],
             "deploy": {
@@ -272,6 +307,7 @@ def generate(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=["v2v", "v2i", "both"], default="both")
+    parser.add_argument("--batch-size", type=int)
     parser.add_argument("--clients", type=int, default=5)
     parser.add_argument("--dataset", default="Cifar10")
     parser.add_argument("--dataset-dir", type=Path)
@@ -295,14 +331,16 @@ def main() -> None:
         default="auto",
         help="Threads de cálculo por veículo V2V (auto ou inteiro positivo).",
     )
-    parser.add_argument("--delta-coding", action="store_true", help="Ativa deltas ternários OTA no uplink e LHDQ no downlink V2V com CNN")
+    parser.add_argument(
+        "--delta-coding", action="store_true", help="Deltas ternários OTA e retorno LHDQ no V2V."
+    )
     parser.add_argument("--results-dir", type=Path)
     parser.add_argument("--encounters-dir", type=Path)
     args = parser.parse_args()
     if args.clients < 1:
         parser.error("--clients deve ser positivo.")
-    if args.delta_coding and (args.mode == "v2i" or args.model != "cnn"):
-        parser.error("--delta-coding requer V2V com CNN.")
+    if args.delta_coding and args.mode == "v2i":
+        parser.error("--delta-coding requer V2V.")
     modes = COMPOSE_FILES if args.mode == "both" else [args.mode]
     for mode in modes:
         try:
@@ -316,6 +354,7 @@ def main() -> None:
                 exp_name=args.exp_name or f"default_exp_{mode}",
                 max_epochs=args.max_epochs,
                 model=args.model,
+                batch_size=args.batch_size,
                 config=args.config,
                 strategy=args.strategy,
                 rank=args.rank,

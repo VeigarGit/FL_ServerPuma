@@ -195,7 +195,25 @@ def build_client_model(
             if args.model == "clip":
                 run_mode = resolve_run_modes(config)[0]
                 run_config = build_run_config(config, run_mode=run_mode)
-                model = build_model(config=run_config, num_classes=args.num_classes, device=device)
+                if args.mode == "decentralized":
+                    # A inicialização em CPU é comum. O RNG de treino volta ao estado do cliente.
+                    with torch.random.fork_rng(devices=[]):
+                        torch.random.default_generator.manual_seed(args.seed)
+                        if "FL_CLIP_PATH" in os.environ:
+                            run_config["model"]["name"] = os.environ["FL_CLIP_PATH"]
+                        model = build_model(run_config, args.num_classes, torch.device("cpu"))
+                    trainable = {name for name, p in model.named_parameters() if p.requires_grad}
+                    head = {"classifier.weight", "classifier.bias"}
+                    factors = trainable - head
+                    if not head <= trainable or not factors or any(
+                        ".lora_A." not in name and ".lora_B." not in name for name in factors
+                    ):
+                        raise ValueError("CLIP veicular requer apenas LoRA e classificador.")
+                    args.initial_model_sha256 = _compute_model_sha256(model)
+                else:
+                    model = build_model(
+                        config=run_config, num_classes=args.num_classes, device=device
+                    )
             else:
                 from lora_slm.slm_setup import (
                     build_model as build_model_slm,
@@ -362,9 +380,17 @@ def load_trainable_model_state(model: nn.Module, state_dict: dict, model_type: s
 
         set_lfm_state_dict(model, state_dict)
     elif model_type == "clip":
-        from lora_clip.sora import set_trainable_state_dict
-
-        set_trainable_state_dict(model, state_dict)
+        params = {key: param for key, param in model.named_parameters() if param.requires_grad}
+        if params.keys() != state_dict.keys() or any(
+            value.shape != params[key].shape
+            or value.dtype != params[key].dtype
+            or not torch.isfinite(value).all()
+            for key, value in state_dict.items()
+        ):
+            raise ValueError("Parâmetros LoRA ou classificador incompatíveis com o CLIP local.")
+        with torch.no_grad():
+            for key, value in state_dict.items():
+                params[key].copy_(value)
     elif model_type == "slm":
         from lora_slm.sora import set_trainable_state_dict as set_trainable_state_dict_slm
 
@@ -550,7 +576,7 @@ def local_training(
         elif is_qlora_enabled(run_config):
             # QLoRA: injeta apenas os adaptadores LoRA + head (set_peft_model_state_dict)
             set_qlora_state_dict(model, state_dict)
-        else:
+        elif not state_loaded:
             resize_model_to_pruned(model, state_dict)
     else:
         local_model = resize_model_to_pruned(model, state_dict)

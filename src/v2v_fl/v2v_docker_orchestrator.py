@@ -36,6 +36,7 @@ from utils.model_utils import (  # noqa: E402
     write_json_atomic,
 )
 from utils.v2v_delta import select_base_encounter  # noqa: E402
+from v2v_fl.clip_config import configure_training, verify_clip_initialization  # noqa: E402
 from v2v_fl.cpu_threads import available_cpus, parse_threads, threads_per_client  # noqa: E402
 from v2v_fl.network.traffic_control import TrafficControl, add_network_arguments  # noqa: E402
 
@@ -525,8 +526,6 @@ def run_orchestrator(args: argparse.Namespace) -> None:
 
     # Cada execução preserva os resultados e sinais das anteriores.
     delta_coding = getattr(args, "delta_coding", False)
-    if delta_coding and args.model != "cnn":
-        raise ValueError("Delta Coding requer V2V com CNN.")
     args.delta_scheme = "ternary_ota_lhdq" if delta_coding else None
     args.cpu_available = available_cpus()
     args.cpu_threads_per_client = threads_per_client(
@@ -540,6 +539,7 @@ def run_orchestrator(args: argparse.Namespace) -> None:
         args.cpu_threads_per_client,
         args.cpu_threads,
     )
+    configure_training(args, PROJECT_ROOT)
     network = TrafficControl(args, "v2v")
     run_id, run_dir, encounters_dir = prepare_run(PROJECT_ROOT, "v2v", args)
     log.info("Resultados desta execução: %s", run_dir)
@@ -557,6 +557,8 @@ def run_orchestrator(args: argparse.Namespace) -> None:
         exp_name="default_exp_v2v",
         max_epochs=args.max_epochs,
         model=args.model,
+        batch_size=args.batch_size,
+        num_classes=getattr(args, "num_classes", None),
         config=args.config,
         strategy=args.strategy,
         rank=args.rank,
@@ -607,9 +609,12 @@ def run_orchestrator(args: argparse.Namespace) -> None:
         log.info("--- Iniciando Treino (Rodada 0) ---")
 
         if not wait_all_clients_epoch_done(
-            encounters_dir, all_client_indices, round_num=0, timeout=300, log=log
+            encounters_dir, all_client_indices, round_num=0, timeout=args.training_timeout, log=log
         ):
             raise TimeoutError("Treinamento inicial incompleto.")
+
+        if args.model == "clip":
+            verify_clip_initialization(run_dir, client_indices)
 
         # ── PASSO 4: Iniciar simulacao SUMO ──────────────────────────────────
         log.info("Iniciando SUMO...")
@@ -840,7 +845,7 @@ def run_orchestrator(args: argparse.Namespace) -> None:
                         encounters_dir,
                         all_client_indices,
                         round_num=encounter_count,
-                        timeout=300,
+                        timeout=args.training_timeout,
                         log=log,
                     ):
                         raise TimeoutError("Treinamento da rodada incompleto.")
@@ -962,7 +967,7 @@ def main():
         "--dataset",
         type=str,
         default="MNIST",
-        choices=["MNIST", "Cifar10", "Cifar100"],
+        choices=["MNIST", "Cifar10", "Cifar100", "OxfordPets"],
         help="Dataset para o treinamento (default: MNIST)",
     )
     parser.add_argument(
@@ -1058,11 +1063,13 @@ def main():
         default="auto",
         help="Threads por cliente V2V (auto divide CPUs por clientes e limita a 1–4).",
     )
-    parser.add_argument("--delta-coding", action="store_true", help="Ativa deltas ternários OTA no uplink e LHDQ no downlink V2V com CNN")
+    parser.add_argument(
+        "--delta-coding", action="store_true", help="Deltas ternários OTA e retorno LHDQ no V2V."
+    )
+    parser.add_argument("--batch-size", type=int, help="Lote por veículo (CNN 32, CLIP 16).")
+    parser.add_argument("--training-timeout", type=int, default=300, help="Segundos por época.")
     add_network_arguments(parser, "v2v")
     args = parser.parse_args()
-    if args.delta_coding and args.model != "cnn":
-        parser.error("--delta-coding requer CNN.")
     if not math.isfinite(args.exchange_timeout) or args.exchange_timeout <= 0:
         parser.error("--exchange-timeout deve ser positivo e finito.")
     try:

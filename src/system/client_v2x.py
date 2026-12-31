@@ -29,13 +29,6 @@ from client_training import (  # noqa: E402
     local_training,
 )
 
-from utils.v2v_delta import (  # noqa: E402
-    ReferenceHistory,
-    decode_model_message,
-    decode_ota_delta,
-    model_delta,
-    prepare_model_frame,
-)
 from utils.fl_math import evaluate_model  # noqa: E402
 from utils.model_utils import write_json_atomic  # noqa: E402
 from utils.network_utils import (  # noqa: E402
@@ -47,6 +40,13 @@ from utils.network_utils import (  # noqa: E402
     recv_v2i_message,
     send_frame,
     validate_v2v_message,
+)
+from utils.v2v_delta import (  # noqa: E402
+    ReferenceHistory,
+    decode_model_message,
+    decode_ota_delta,
+    model_delta,
+    prepare_model_frame,
 )
 
 logger = logging.getLogger(__name__)
@@ -315,10 +315,24 @@ def send_v2v_results(frame, clients, *, deadline, cancelled, timings, completed)
         raise error
 
 
+def _snapshot(model, model_type):
+    """Copia somente os parâmetros que participam da comunicação."""
+    if model_type == "clip":
+        return extract_trainable_model_state(model, model_type)
+    return {key: tensor.detach().cpu().clone() for key, tensor in model.state_dict().items()}
+
+
 def exchange_v2i_model(
-    model, encounter: dict, client_id: int, *, train_samples: int, cancelled=None, metrics=None
+    model,
+    encounter: dict,
+    client_id: int,
+    *,
+    train_samples: int,
+    model_type="cnn",
+    cancelled=None,
+    metrics=None,
 ) -> dict:
-    """Troca uma CNN por TCP e confirma APPLIED somente após carregar o resultado.
+    """Troca parâmetros por TCP e confirma APPLIED somente após carregar o resultado.
 
     Em caso de falha, preserva os pesos locais anteriores ao encontro. O prazo
     abrange conexão, upload, espera, download, aplicação e confirmação.
@@ -349,7 +363,7 @@ def exchange_v2i_model(
     timings = metrics.setdefault("timings", {})
     deadline = started + timeout
     preparation_started = time.monotonic()
-    snapshot = {key: tensor.detach().cpu().clone() for key, tensor in model.state_dict().items()}
+    snapshot = _snapshot(model, model_type)
     record_elapsed(timings, "snapshot_time", preparation_started)
     upload_timings = timings.setdefault("upload", {})
     upload = prepare_v2i_frame(
@@ -396,12 +410,12 @@ def exchange_v2i_model(
                 state[key].shape != snapshot[key].shape or state[key].dtype != snapshot[key].dtype
                 for key in snapshot
             ):
-                raise V2IProtocolError("O resultado da RSU é incompatível com a CNN local.")
+                raise V2IProtocolError("O resultado da RSU é incompatível com o modelo local.")
             remaining()
             load_started = True
             application_started = time.monotonic()
             try:
-                model.load_state_dict(state, strict=True)
+                load_trainable_model_state(model, state, model_type)
             finally:
                 record_elapsed(timings, "application_time", application_started)
             remaining()
@@ -424,8 +438,9 @@ def exchange_v2i_model(
         if load_started:
             # Copiar os tensores também desfaz uma aplicação interrompida por um hook.
             with torch.no_grad():
-                for key, tensor in model.state_dict().items():
-                    tensor.copy_(snapshot[key])
+                local = model.state_dict()
+                for key, tensor in snapshot.items():
+                    local[key].copy_(tensor)
         raise
     finally:
         metrics["protocol_time"] = time.monotonic() - started
@@ -556,8 +571,8 @@ def _handle_v2i_encounter(
     Retorna None em caso de sucesso ou a mensagem de erro em caso de falha.
     """
     try:
-        if args.model != "cnn":
-            raise NotImplementedError("A troca V2I por TCP está disponível para CNN.")
+        if args.delta_coding:
+            raise ValueError("Delta Coding veicular requer um encontro V2V.")
         rsu_id = encounter_data["rsu_id"]
         rsu_position = encounter_data["rsu_position"]
         my_position = positions[args.client_idx]
@@ -578,6 +593,7 @@ def _handle_v2i_encounter(
             encounter_data,
             args.client_idx,
             train_samples=len(train_loader.dataset),
+            model_type=args.model,
             cancelled=lambda: (encounters_dir / ".simulation_done").exists(),
             metrics=metrics,
         )
@@ -701,14 +717,7 @@ def _handle_v2v_encounter(
             cancelled=cancelled,
         )
         preparation_started = time.monotonic()
-        if args.model == "clip":
-            from lora_clip.sora import get_trainable_state_dict
-
-            snapshot = get_trainable_state_dict(model)
-        else:
-            snapshot = {
-                key: value.detach().cpu().clone() for key, value in model.state_dict().items()
-            }
+        snapshot = _snapshot(model, args.model)
         record_elapsed(timings, "snapshot_time", preparation_started)
         metrics["mean_distance"] = enc_mean_distance
 
@@ -753,6 +762,12 @@ def _handle_v2v_encounter(
             )
             for message in received_states
         }
+        for state in decoded_states.values():
+            if state.keys() != snapshot.keys() or any(
+                value.shape != snapshot[key].shape or value.dtype != snapshot[key].dtype
+                for key, value in state.items()
+            ):
+                raise ValueError("Estado recebido incompatível com o modelo V2V.")
         if cancelled() or time.monotonic() >= exchange_deadline:
             raise TimeoutError("Prazo V2V esgotado durante a reconstrução.")
 
@@ -842,13 +857,7 @@ def _handle_v2v_encounter(
             logger.info(f"Client {args.client_idx}: Pesos consolidados recebidos do Aggregator!")
             aggregated_state = decoded_states[aggregator_id]
             application_started = time.monotonic()
-            if args.model in ["clip", "slm"]:
-                for k in snapshot:
-                    snapshot[k].copy_(aggregated_state[k].to(snapshot[k].dtype))
-            else:
-                for k in snapshot:
-                    snapshot[k] = aggregated_state[k].to(snapshot[k].dtype)
-            load_trainable_model_state(model, snapshot, args.model)
+            load_trainable_model_state(model, aggregated_state, args.model)
 
         record_elapsed(timings, "application_time", application_started)
         metrics["applied"] = True
@@ -877,7 +886,7 @@ def _handle_v2v_encounter(
             # Liberar a base usada antes de uma possível remoção FIFO.
             reference = None
             metrics["result_sha256"] = reference_history.record(
-                enc_id, model.state_dict()
+                enc_id, extract_trainable_model_state(model, args.model)
             )
             metrics["delta_history_ids"] = reference_history.encounter_ids
             metrics["delta_history_bytes"] = reference_history.used_bytes
@@ -955,6 +964,7 @@ def run_decentralized_client(
     ala,
     test_majority_baseline: float | None,
     history: ClientHistory,
+    run_config: dict | None = None,
 ) -> None:
     """Executa o loop D-PSGD descentralizado (V2V e V2I) sincronizado com o SUMO."""
     logger.info(f"Client {args.client_idx}: Modo Descentralizado (D-PSGD) Ativado.")
@@ -963,7 +973,33 @@ def run_decentralized_client(
     )
     encounter_failure = None
     epoch = 1
-    reference_history = ReferenceHistory(model.state_dict()) if args.delta_coding else None
+    total = sum(p.numel() for p in model.parameters())
+    trainable = [p for p in model.parameters() if p.requires_grad]
+    count = sum(p.numel() for p in trainable)
+    args.model_metrics = {
+        "model": args.model,
+        "total_parameters": total,
+        "trainable_parameters": count,
+        "trainable_ratio": count / total,
+        "trainable_bytes": sum(p.numel() * p.element_size() for p in trainable),
+        "model_loading_time": args.model_loading_time,
+        "batch_size": args.batch_size,
+    }
+    if args.model == "clip":
+        args.model_metrics.update(rank=args.rank, paca=args.paca, num_classes=args.num_classes)
+        write_json_atomic(
+            {
+                "client_id": args.client_idx,
+                "initial_model_sha256": args.initial_model_sha256,
+                **args.model_metrics,
+            },
+            encounters_dir / f"initial_clip_{args.client_idx}.json",
+        )
+    reference_history = (
+        ReferenceHistory(extract_trainable_model_state(model, args.model))
+        if args.delta_coding
+        else None
+    )
     last_processed_encounter = 0
     max_epochs = args.max_epochs if args.max_epochs > 0 else float("inf")
 
@@ -978,10 +1014,11 @@ def run_decentralized_client(
         max_ep_str = f"/{args.max_epochs}" if args.max_epochs > 0 else ""
         logger.info(f"\n--- Iniciando Epoca {epoch}{max_ep_str} (Rodada {epoch - 1}) ---")
 
-        dummy_state = extract_trainable_model_state(model, args.model)
         local_training(
             model=model,
-            state_dict=dummy_state,
+            state_dict=None if args.model == "clip" else model.state_dict(),
+            state_loaded=args.model == "clip",
+            run_config=run_config,
             prune=args.prune,
             train_loader=train_loader,
             test_loader=test_loader,
@@ -1005,6 +1042,10 @@ def run_decentralized_client(
                 f"Client {args.client_idx}: Epoca {epoch} Local Test Acc: {local_test_acc:.2f}%"
             )
 
+        device = next(model.parameters()).device
+        args.model_metrics["peak_gpu_memory_mb"] = (
+            torch.cuda.max_memory_allocated(device) / 1e6 if device.type == "cuda" else 0.0
+        )
         history.save(args)
 
         # ── FASE 4: Sinalizar conclusão da época ────────────────────────
@@ -1059,6 +1100,7 @@ def run_decentralized_client(
             test_majority_baseline,
             history,
         )
+        metrics.update(args.model_metrics)
         args.encounter_metrics.append(metrics)
 
         if encounter_type == "v2i":

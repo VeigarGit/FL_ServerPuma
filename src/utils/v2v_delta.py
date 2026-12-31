@@ -1,4 +1,4 @@
-"""Referências e compressão LHDQ para a troca de CNNs entre veículos."""
+"""Referências e compressão LHDQ para a troca de parâmetros entre veículos."""
 
 import hashlib
 import json
@@ -35,7 +35,7 @@ class DeltaReference:
 
 
 class ReferenceHistory:
-    """Histórico FIFO de CNNs de mesmo tamanho, com W0 reservado no orçamento."""
+    """Histórico FIFO de estados de mesmo tamanho, com W0 reservado no orçamento."""
 
     def __init__(self, initial_state: dict, max_bytes: int = 150_000_000):
         self._size = sum(t.numel() * t.element_size() for t in initial_state.values())
@@ -121,11 +121,11 @@ def _encode(state: dict, base: dict) -> dict:
 
 
 def model_delta(state: dict, reference: DeltaReference | None) -> dict:
-    """Deltas FP32 de CNNs relativas à base comum do encontro."""
+    """Deltas FP32 dos parâmetros em relação à base comum do encontro."""
     if reference is None or not _compatible(state, reference.state):
         raise ValueError("Referência OTA V2V ausente ou incompatível.")
     if any(tensor.dtype != torch.float32 for tensor in state.values()):
-        raise ValueError("OTA sobre deltas requer pesos CNN FP32.")
+        raise ValueError("OTA sobre deltas requer parâmetros FP32.")
     return {key: tensor - reference.state[key] for key, tensor in state.items()}
 
 

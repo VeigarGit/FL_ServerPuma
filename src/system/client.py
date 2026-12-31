@@ -280,8 +280,18 @@ def parse_args():
     )
 
     args = parser.parse_args()
-    if args.mode == "decentralized" and args.delta_coding and args.model != "cnn":
-        parser.error("--delta-coding descentralizado requer CNN.")
+    if args.mode == "decentralized":
+        if args.model not in ("cnn", "clip"):
+            parser.error("V2X requer CNN ou CLIP.")
+        if args.model == "clip":
+            from v2v_fl.clip_config import validate_clip
+
+            validate_clip(
+                args.dataset, args.strategy, args.rank, args.paca, args.batch_size, args.ala
+            )
+            if args.adaptive_paca or args.random_paca or args.paca_list or args.pld:
+                parser.error("CLIP veicular requer PaCA fixo e homogêneo.")
+            args.prune = 0
     return args
 
 
@@ -803,7 +813,9 @@ def main():
     logger.info(f"Batch size: {args.batch_size} | LR: {args.learning_rate}")
     logger.info("=================================")
 
+    loading_started = time.monotonic()
     model, run_config = build_client_model(args, device)
+    args.model_loading_time = time.monotonic() - loading_started
     train_loader, test_loader, test_majority_baseline = build_client_dataloaders(
         args, device, run_config, tokenizer=getattr(model, "tokenizer", None)
     )
@@ -823,7 +835,14 @@ def main():
         run_centralized_client(args, model, train_loader, test_loader, ala, run_config, history)
     elif args.mode == "decentralized":
         run_decentralized_client(
-            args, model, train_loader, test_loader, ala, test_majority_baseline, history
+            args,
+            model,
+            train_loader,
+            test_loader,
+            ala,
+            test_majority_baseline,
+            history,
+            run_config=run_config,
         )
 
 

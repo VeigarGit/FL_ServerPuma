@@ -22,3 +22,4 @@ results2.zip
 src/dataset/*/data/
 src/results/
 *.h5
+src/dataset/OxfordPets/

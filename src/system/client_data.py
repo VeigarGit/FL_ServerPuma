@@ -19,7 +19,7 @@ parent_dir = current_dir.parent
 if str(parent_dir) not in sys.path:
     sys.path.append(str(parent_dir))
 
-from utils.data_utils import read_client_data  # noqa: E402
+from utils.data_utils import read_client_data, read_data  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -114,8 +114,29 @@ def load_data(
     num_classes=100,
     dataset_dir=None,
     tokenizer=None,
+    clip_preprocessed=False,
 ):
     """Carrega a partição local .npz e prepara o DataLoader para CNN, CLIP, SLM, LFM ou d1."""
+    if is_clip and clip_preprocessed:
+        # O gerador já aplica o CLIPProcessor. Só o lote corrente vai para o acelerador.
+        data = read_data(dataset, client_idx, is_train, dataset_dir=dataset_dir)
+        images = torch.as_tensor(data["x"], dtype=torch.float32)
+        labels = torch.as_tensor(data["y"], dtype=torch.long)
+        if (
+            images.shape != (labels.numel(), 3, 224, 224)
+            or labels.ndim != 1
+            or not labels.numel()
+            or labels.min() < 0
+            or labels.max() >= num_classes
+        ):
+            raise ValueError(f"Partição OxfordPets inválida para o cliente {client_idx}.")
+        return DataLoader(
+            torch.utils.data.TensorDataset(images, labels),
+            batch_size=batch_size,
+            shuffle=is_train,
+            pin_memory=device.type == "cuda",
+        )
+
     train_data = read_client_data(dataset, client_idx, is_train, dataset_dir=dataset_dir)
 
     if is_d1:
@@ -264,6 +285,7 @@ def build_client_dataloaders(
     """Carrega train_loader, test_loader e calcula o baseline da classe majoritária."""
     try:
         is_clip_flag = args.model == "clip"
+        clip_preprocessed = is_clip_flag and getattr(args, "mode", None) == "decentralized"
         is_slm_flag = args.model == "slm"
         is_lfm_flag = args.model == "lfm"
         is_d1_flag = args.model == "d1"
@@ -277,6 +299,7 @@ def build_client_dataloaders(
             is_train=True,
             batch_size=args.batch_size,
             is_clip=is_clip_flag,
+            clip_preprocessed=clip_preprocessed,
             is_slm=is_slm_flag,
             slm_config=slm_cfg,
             is_lfm=is_lfm_flag,
@@ -294,6 +317,7 @@ def build_client_dataloaders(
             is_train=False,
             batch_size=args.batch_size,
             is_clip=is_clip_flag,
+            clip_preprocessed=clip_preprocessed,
             is_slm=is_slm_flag,
             slm_config=slm_cfg,
             is_lfm=is_lfm_flag,
@@ -411,6 +435,8 @@ def save_results(
             hf.attrs["initial_model_sha256"] = args.initial_model_sha256
             hf.attrs["initialization_seed"] = args.seed
             hf.attrs["training_seed"] = args.training_seed
+        for key, value in getattr(args, "model_metrics", {}).items():
+            hf.attrs[key] = value
         records = getattr(args, "encounter_metrics", [])
         if records:
             group = hf.create_group("encounters")

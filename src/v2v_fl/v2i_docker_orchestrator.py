@@ -58,6 +58,7 @@ from utils.model_utils import (  # noqa: E402
     summarize_encounter_metrics,
     write_json_atomic,
 )
+from v2v_fl.clip_config import configure_training, verify_clip_initialization  # noqa: E402
 from v2v_fl.network.traffic_control import TrafficControl, add_network_arguments  # noqa: E402
 from v2v_fl.over_the_air.ota_aggregation import (  # noqa: E402
     DEFAULT_OTA_BANDWIDTH_HZ,
@@ -557,6 +558,7 @@ def run_orchestrator(args: argparse.Namespace) -> None:
     log.info("=" * 60)
 
     # Cada execução preserva os resultados e sinais das anteriores.
+    configure_training(args, PROJECT_ROOT)
     network = TrafficControl(args, "v2i")
     run_id, run_dir, encounters_dir = prepare_run(PROJECT_ROOT, "v2i", args)
     log.info("Resultados desta execução: %s", run_dir)
@@ -574,6 +576,8 @@ def run_orchestrator(args: argparse.Namespace) -> None:
         exp_name="default_exp_v2i",
         max_epochs=args.max_epochs,
         model=args.model,
+        batch_size=args.batch_size,
+        num_classes=getattr(args, "num_classes", None),
         config=args.config,
         strategy=args.strategy,
         rank=args.rank,
@@ -611,8 +615,13 @@ def run_orchestrator(args: argparse.Namespace) -> None:
             log.info("Aguardando %ds de warmup...", args.warmup)
             time.sleep(args.warmup)
         all_client_indices = list(range(args.total_clients))
-        if not wait_all_clients_epoch_done(encounters_dir, all_client_indices, 0, timeout=300):
+        if not wait_all_clients_epoch_done(
+            encounters_dir, all_client_indices, 0, timeout=args.training_timeout
+        ):
             raise TimeoutError("Os clientes não concluíram o treinamento inicial.")
+        if args.model == "clip":
+            verify_clip_initialization(run_dir, client_indices)
+
         log.info("Iniciando SUMO...")
         traci.start(sumo_cmd)
         sumo_started = True
@@ -848,7 +857,7 @@ def run_orchestrator(args: argparse.Namespace) -> None:
                     encounters_dir,
                     all_client_indices,
                     round_num=encounter_count,
-                    timeout=300,
+                    timeout=args.training_timeout,
                 ):
                     raise TimeoutError(f"Treinamento da rodada {encounter_count} incompleto.")
 
@@ -965,7 +974,7 @@ def main():
         "--dataset",
         type=str,
         default="MNIST",
-        choices=["MNIST", "Cifar10", "Cifar100"],
+        choices=["MNIST", "Cifar10", "Cifar100", "OxfordPets"],
         help="Dataset para o treinamento (default: MNIST)",
     )
     parser.add_argument(
@@ -1070,6 +1079,8 @@ def main():
 
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--dataset-dir", type=Path, help="Diretório das partições dentro de src/dataset")
+    parser.add_argument("--batch-size", type=int, help="Lote por veículo (CNN 32, CLIP 16).")
+    parser.add_argument("--training-timeout", type=int, default=300, help="Segundos por época.")
     add_network_arguments(parser, "v2i")
     args = parser.parse_args()
     if not 0 <= args.ota_epsilon < 1:
