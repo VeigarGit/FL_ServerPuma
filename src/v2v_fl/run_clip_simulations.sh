@@ -63,6 +63,7 @@ V2I_RSU_JITTER_MS="${V2I_RSU_JITTER_MS:-1}"
 V2I_RSU_LOSS_PERCENT="${V2I_RSU_LOSS_PERCENT:-1}"
 
 # Parâmetros específicos do V2I.
+V2I_CPU_THREADS="${V2I_CPU_THREADS:-auto}"  # Treino e avaliação pré-encontro por veículo.
 V2I_MIN_CLIENTS=3              # Mínimo de veículos viáveis por encontro na mesma RSU.
 V2I_MIN_CONTACT_TIME=9
 V2I_EXCHANGE_TIMEOUT=400
@@ -90,6 +91,8 @@ fail() {
 [[ "$BUILD" =~ ^[01]$ && "$GUI" =~ ^[01]$ ]] || fail "BUILD e GUI devem ser 0 ou 1."
 [[ "$V2V_CPU_THREADS" =~ ^(auto|[1-9][0-9]*)$ ]] \
     || fail "V2V_CPU_THREADS deve ser auto ou um inteiro positivo."
+[[ "$V2I_CPU_THREADS" =~ ^(auto|[1-9][0-9]*)$ ]] \
+    || fail "V2I_CPU_THREADS deve ser auto ou um inteiro positivo."
 [[ "$V2V_DELTA_CODING" =~ ^[01]$ ]] || fail "V2V_DELTA_CODING deve ser 0 ou 1."
 [[ -n "$RUN_ID" ]] || RUN_ID="clip-$(date +%Y%m%d-%H%M%S)-$$"
 [[ "$SUMO_CFG" == /* ]] || SUMO_CFG="$PROJECT_ROOT/$SUMO_CFG"
@@ -168,6 +171,7 @@ if ((V2V_DELTA_CODING)); then
     v2v_args+=(--delta-coding)
 fi
 v2i_args=(
+    --cpu-threads "$V2I_CPU_THREADS"
     --ota-method "$V2I_OTA_METHOD"
     --ota-low "$V2I_OTA_LOW" --ota-high "$V2I_OTA_HIGH"
     --tx-power-dbm "$V2I_TX_POWER_DBM" --noise-figure-db "$V2I_NOISE_FIGURE_DB"

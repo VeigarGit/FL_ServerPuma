@@ -136,6 +136,10 @@ def generate(
     client_env = environment.copy()
     if model == "clip":
         client_env["FL_CLIP_PATH"] = "/app/clip"
+    if mode == "v2i":
+        client_env["FL_V2I_TRAIN_THREADS"] = str(
+            threads_per_client(cpu_threads, len(client_indices))
+        )
     services = {}
     for index, client_idx in enumerate(client_indices):
         command = [
@@ -329,7 +333,7 @@ def main() -> None:
         "--cpu-threads",
         type=parse_threads,
         default="auto",
-        help="Threads de cálculo por veículo V2V (auto ou inteiro positivo).",
+        help="Threads por veículo (auto ou inteiro positivo). No V2I, apenas antes do encontro.",
     )
     parser.add_argument(
         "--delta-coding", action="store_true", help="Deltas ternários OTA e retorno LHDQ no V2V."

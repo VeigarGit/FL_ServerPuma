@@ -4,12 +4,13 @@ import argparse
 import json
 import logging
 import math
+import os
 import socket
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 import numpy as np
@@ -958,6 +959,24 @@ def _handle_v2v_encounter(
             receiver.close()
 
 
+@contextmanager
+def _training_threads(limit: int | None):
+    """Restaura os pools do cliente V2I antes de liberar o encontro."""
+    if limit is None:
+        yield
+        return
+
+    from threadpoolctl import threadpool_limits
+
+    previous = torch.get_num_threads()
+    with threadpool_limits(limits=limit):
+        try:
+            torch.set_num_threads(limit)
+            yield
+        finally:
+            torch.set_num_threads(previous)
+
+
 def run_decentralized_client(
     args: argparse.Namespace,
     model: nn.Module,
@@ -1005,6 +1024,18 @@ def run_decentralized_client(
     last_processed_encounter = 0
     max_epochs = args.max_epochs if args.max_epochs > 0 else float("inf")
 
+    training_threads = None
+    if "FL_V2I_TRAIN_THREADS" in os.environ:
+        training_threads = int(os.environ["FL_V2I_TRAIN_THREADS"])
+        args.model_metrics["training_cpu_threads"] = training_threads
+        args.model_metrics["exchange_cpu_threads"] = torch.get_num_threads()
+        logger.info(
+            "Cliente V2I %d: threads intra-op no treino=%d, na troca=%d",
+            args.client_idx,
+            training_threads,
+            torch.get_num_threads(),
+        )
+
     while epoch <= max_epochs:
         logger.info(f"Client {args.client_idx}: Aguardando inicio da Rodada {epoch - 1}...")
         if not wait_for_round_signal(encounters_dir, epoch - 1):
@@ -1016,33 +1047,34 @@ def run_decentralized_client(
         max_ep_str = f"/{args.max_epochs}" if args.max_epochs > 0 else ""
         logger.info(f"\n--- Iniciando Epoca {epoch}{max_ep_str} (Rodada {epoch - 1}) ---")
 
-        local_training(
-            model=model,
-            state_dict=None if args.model == "clip" else model.state_dict(),
-            state_loaded=args.model == "clip",
-            run_config=run_config,
-            prune=args.prune,
-            train_loader=train_loader,
-            test_loader=test_loader,
-            learning_rate=args.learning_rate,
-            round_num=epoch,
-            alaarg=args.ala,
-            ala=ala,
-            model_type=args.model,
-        )
-
-        # ── FASE 3: Avaliação de Treino (Pré-Encontro) ─────────────────────
-        if not args.skip_post_eval:
-            local_test_acc, _ = evaluate_model(model, test_loader)
-            history.local_acc.append(local_test_acc)
-            if not args.skip_train_eval:
-                train_accuracy, _ = evaluate_model(model, train_loader)
-                history.train_acc.append(train_accuracy)
-            else:
-                history.train_acc.append(0.0)
-            logger.info(
-                f"Client {args.client_idx}: Epoca {epoch} Local Test Acc: {local_test_acc:.2f}%"
+        with _training_threads(training_threads):
+            local_training(
+                model=model,
+                state_dict=None if args.model == "clip" else model.state_dict(),
+                state_loaded=args.model == "clip",
+                run_config=run_config,
+                prune=args.prune,
+                train_loader=train_loader,
+                test_loader=test_loader,
+                learning_rate=args.learning_rate,
+                round_num=epoch,
+                alaarg=args.ala,
+                ala=ala,
+                model_type=args.model,
             )
+
+            # ── FASE 3: Avaliação de Treino (Pré-Encontro) ─────────────────────
+            if not args.skip_post_eval:
+                local_test_acc, _ = evaluate_model(model, test_loader)
+                history.local_acc.append(local_test_acc)
+                if not args.skip_train_eval:
+                    train_accuracy, _ = evaluate_model(model, train_loader)
+                    history.train_acc.append(train_accuracy)
+                else:
+                    history.train_acc.append(0.0)
+                logger.info(
+                    f"Client {args.client_idx}: Epoca {epoch} Local Test Acc: {local_test_acc:.2f}%"
+                )
 
         device = next(model.parameters()).device
         args.model_metrics["peak_gpu_memory_mb"] = (

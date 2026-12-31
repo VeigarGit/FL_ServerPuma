@@ -1,4 +1,4 @@
-"""Dimensionamento das threads de cálculo dos veículos V2V."""
+"""Dimensionamento das threads de cálculo dos veículos V2X."""
 
 import os
 from contextlib import suppress
@@ -44,14 +44,14 @@ def parse_threads(value: str) -> str | int:
     if value == "auto":
         return value
     if not value.isdecimal() or int(value) < 1:
-        raise ValueError("Use auto ou um inteiro positivo para as threads V2V.")
+        raise ValueError("Use auto ou um inteiro positivo para as threads V2X.")
     return int(value)
 
 
 def threads_per_client(requested: str | int, clients: int, cpus: int | None = None) -> int:
     """Arredonda a divisão por cliente e limita apenas o modo automático a 4."""
     if clients < 1:
-        raise ValueError("É necessário pelo menos um cliente V2V.")
+        raise ValueError("É necessário pelo menos um cliente V2X.")
     value = parse_threads(str(requested))
     if isinstance(value, int):
         return value

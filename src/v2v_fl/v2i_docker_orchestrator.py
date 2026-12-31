@@ -59,6 +59,7 @@ from utils.model_utils import (  # noqa: E402
     write_json_atomic,
 )
 from v2v_fl.clip_config import configure_training, verify_clip_initialization  # noqa: E402
+from v2v_fl.cpu_threads import available_cpus, parse_threads, threads_per_client  # noqa: E402
 from v2v_fl.network.traffic_control import TrafficControl, add_network_arguments  # noqa: E402
 from v2v_fl.over_the_air.ota_aggregation import (  # noqa: E402
     DEFAULT_OTA_BANDWIDTH_HZ,
@@ -559,6 +560,18 @@ def run_orchestrator(args: argparse.Namespace) -> None:
     log.info("=" * 60)
 
     # Cada execução preserva os resultados e sinais das anteriores.
+    args.cpu_available = available_cpus()
+    args.cpu_threads_per_client = threads_per_client(
+        args.cpu_threads, args.total_clients, args.cpu_available
+    )
+    args.cpu_threads_scope = "training_and_pre_eval"
+    log.info(
+        "V2I: %d CPUs, %d veículos, %d threads por veículo no treino e avaliação pré-encontro (pedido=%s)",
+        args.cpu_available,
+        args.total_clients,
+        args.cpu_threads_per_client,
+        args.cpu_threads,
+    )
     ota_control = power_options(args)
     log.info("Controle OTA: %s", ota_control)
     configure_training(args, PROJECT_ROOT)
@@ -571,6 +584,7 @@ def run_orchestrator(args: argparse.Namespace) -> None:
 
     compose_file = compose_generate(
         client_indices=client_indices,
+        cpu_threads=args.cpu_threads_per_client,
         network_enabled=network.enabled,
         dataset=args.dataset,
         rounds=3,
@@ -1085,6 +1099,12 @@ def main():
     parser.add_argument("--dataset-dir", type=Path, help="Diretório das partições dentro de src/dataset")
     parser.add_argument("--batch-size", type=int, help="Lote por veículo (CNN 32, CLIP 16).")
     parser.add_argument("--training-timeout", type=int, default=300, help="Segundos por época.")
+    parser.add_argument(
+        "--cpu-threads",
+        type=parse_threads,
+        default="auto",
+        help="Threads por veículo no treino e na avaliação pré-encontro (auto ou inteiro positivo).",
+    )
     add_network_arguments(parser, "v2i")
     add_power_arguments(parser)
     args = parser.parse_args()
