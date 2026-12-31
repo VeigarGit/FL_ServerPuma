@@ -1149,4 +1149,9 @@ def run_decentralized_client(
         raise RuntimeError(
             f"Falha na execução descentralizada do cliente {args.client_idx}: {encounter_failure}"
         )
+    if args.execution_id and epoch > max_epochs:
+        # O orquestrador ainda precisa executar tc no contêiner após o último encontro.
+        logger.info("Cliente %d aguardando o encerramento da simulação.", args.client_idx)
+        if wait_for_round_signal(encounters_dir, epoch - 1):
+            raise RuntimeError("O orquestrador solicitou uma rodada além de --max-epochs.")
     logger.info("\nTraining completed!")
