@@ -1,5 +1,6 @@
 """Tempo de troca por encontro para uma ou mais execuções V2X."""
 
+import math
 import sys
 
 # Personalização deste PDF. A ordem das curvas segue os argumentos --run-dir.
@@ -11,12 +12,15 @@ Y_LIMITS = (0, None)
 FONT_SIZE = 24
 SHOW_GRID = True
 LEGEND = {"loc": "best", "fontsize": 16}
-LABELS = {0: "V2V", 1: "V2I"}  # Exemplo: {0: "V2V", 1: "V2I"}. Vazio usa os nomes das execuções.
+LABELS = {}  # Vazio identifica V2V ou V2I pela execução.
 TIME_METRIC = "protocol_time"  # protocol_time ou total_time
 Y_LABELS = {
     "protocol_time": "Communication time (s)",
     "total_time": "Total encounter time including evaluation (s)",
 }
+SHOW_PARTICIPANTS = True
+ANNOTATION_SIZE = 9
+ANNOTATION_OFFSET = 9  # Em pontos, alternando abaixo e acima das curvas.
 LINE_WIDTH = 2
 MARKER_SIZE = 7
 STYLES = [
@@ -48,6 +52,25 @@ def value(event, metric):
 def draw(ax, ids, values, events, index, count, label):
     style = STYLES[index % len(STYLES)]
     ax.plot(ids, values, **style, linewidth=LINE_WIDTH, markersize=MARKER_SIZE, label=label)
+
+    if SHOW_PARTICIPANTS:
+        ax.margins(y=0.12)
+        for x, y, event in zip(ids, values, events, strict=True):
+            participants = event.get("participant_count", len(event.get("clients", [])))
+            if math.isfinite(y) and participants:
+                below = count > 1 and index % 2 == 0 and y > 0.1 * ax.dataLim.ymax
+                ax.annotate(
+                    f"n={participants}",
+                    (x, y),
+                    xytext=(0, -ANNOTATION_OFFSET if below else ANNOTATION_OFFSET),
+                    textcoords="offset points",
+                    ha="center",
+                    va="top" if below else "bottom",
+                    fontsize=ANNOTATION_SIZE,
+                    color=style["color"],
+                    bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.4, "alpha": 0.85},
+                    zorder=4,
+                )
 
 
 if __name__ == "__main__":

@@ -79,7 +79,9 @@ def render(chart, runs, args):
             if not np.isfinite(values).any():
                 print(f"[INFO] {run['label']}: sem valores completos para {metric}.")
                 continue
-            label = chart.LABELS.get(index, run["label"])
+            unique_mode = sum(r["mode"] == run["mode"] for r in runs) == 1
+            default_label = run["mode"].upper() if unique_mode else run["label"]
+            label = chart.LABELS.get(index, default_label)
             chart.draw(ax, ids, values, events, index, len(runs), label)
 
         if not ax.has_data():

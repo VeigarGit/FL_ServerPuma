@@ -15,7 +15,7 @@ LEGEND = {"loc": "best", "fontsize": 16}
 LABELS = {0: "V2V", 1: "V2I"}  # Exemplo: {0: "V2V", 1: "V2I"}. Vazio usa os nomes das execuções.
 ACCURACY = "mean"  # mean ou weighted
 Y_LABELS = {
-    "mean": "Mean post-encounter accuracy (%)",
+    "mean": "Accuracy (%)",
     "weighted": "Post-encounter accuracy (%)",
 }
 SHOW_PARTICIPANTS = True
