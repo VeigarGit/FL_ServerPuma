@@ -1,0 +1,192 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="1004" viewBox="0 0 960 1004">
+  <defs>
+    <style type="text/css">
+      text { font-family: 'Roboto', 'Segoe UI', Arial, Helvetica, sans-serif; }
+      .badge-num { font-size: 11px; font-weight: 700; fill: #ffffff; }
+      .badge-tag { font-size: 10px; font-weight: 700; letter-spacing: 0.4px; }
+      .card-title { font-size: 13.5px; font-weight: 700; fill: #0f172a; }
+      .body { font-size: 11.5px; fill: #475569; }
+      .body-sm { font-size: 11px; fill: #475569; }
+      .mono { font-size: 11.5px; font-weight: 700; }
+      .edge-label { font-size: 10.5px; font-weight: 700; }
+    </style>
+    <marker id="arrow-slate" markerWidth="7" markerHeight="7" refX="7" refY="3.5" orient="auto" markerUnits="userSpaceOnUse">
+      <polygon points="0,0 7,3.5 0,7" fill="#64748b" />
+    </marker>
+    <marker id="arrow-blue" markerWidth="7" markerHeight="7" refX="7" refY="3.5" orient="auto" markerUnits="userSpaceOnUse">
+      <polygon points="0,0 7,3.5 0,7" fill="#2563eb" />
+    </marker>
+  </defs>
+
+
+  <rect width="960" height="1004" fill="#ffffff" />
+
+
+  <g id="step-01">
+    <rect x="56" y="24" width="848" height="86" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2" />
+    <rect x="76" y="40" width="28" height="20" rx="4" fill="#0f172a" />
+    <text class="badge-num" x="90" y="54" text-anchor="middle">01</text>
+    <text class="card-title" x="114" y="55">Encontro detectado após o treino local</text>
+    <text class="body" x="76" y="78">SUMO fornece posições; orquestrador valida grupo mínimo, alcance e tempo de contato, e pausa a mobilidade.</text>
+    <text class="body" x="76" y="96">Cada participante separa os pesos da CNN ou os fatores LoRA e o classificador do CLIP.</text>
+  </g>
+
+
+  <path d="M 480 110 L 480 124 M 262 124 L 698 124" fill="none" stroke="#64748b" stroke-width="1.4" />
+  <line x1="262" y1="124" x2="262" y2="138" stroke="#64748b" stroke-width="1.4" marker-end="url(#arrow-slate)" />
+  <line x1="698" y1="124" x2="698" y2="138" stroke="#64748b" stroke-width="1.4" marker-end="url(#arrow-slate)" />
+
+
+  <g id="step-02-v2v">
+    <rect x="56" y="138" width="412" height="156" rx="8" fill="#f8fbff" stroke="#bfdbfe" stroke-width="1.2" />
+    <rect x="74" y="153" width="28" height="20" rx="4" fill="#0f172a" />
+    <text class="badge-num" x="88" y="167" text-anchor="middle">02</text>
+    <rect x="108" y="153" width="36" height="20" rx="4" fill="#dbeafe" />
+    <text class="badge-tag" x="126" y="167" text-anchor="middle" fill="#1d4ed8">V2V</text>
+    <text class="card-title" x="152" y="168" fill="#1e3a8a">Agregador móvel + Delta Coding</text>
+    <text class="body" x="74" y="192"><tspan font-weight="700" fill="#1e3a8a">Eleição:</tspan> Medoide agrega; demais transmitem.</text>
+    <text class="body" x="74" y="209">O agregador reserva seu estado local.</text>
+    <line x1="74" y1="223" x2="450" y2="223" stroke="#dbeafe" stroke-width="1" />
+    <text class="body" x="74" y="243"><tspan font-weight="700" fill="#1e3a8a">Delta Coding:</tspan> base comum (ou W₀), Δ = W − W_ref.</text>
+    <text class="body" x="74" y="260">Transmissores: {−1, 0, +1} com escala por tensor.</text>
+    <text class="body" x="74" y="277">O delta do agregador permanece em FP32.</text>
+  </g>
+
+  <g id="step-02-v2i">
+    <rect x="492" y="138" width="412" height="156" rx="8" fill="#f7fdfa" stroke="#99f6e4" stroke-width="1.2" />
+    <rect x="510" y="153" width="28" height="20" rx="4" fill="#0f172a" />
+    <text class="badge-num" x="524" y="167" text-anchor="middle">02</text>
+    <rect x="544" y="153" width="36" height="20" rx="4" fill="#ccfbf1" />
+    <text class="badge-tag" x="562" y="167" text-anchor="middle" fill="#0f766e">V2I</text>
+    <text class="card-title" x="588" y="168" fill="#115e59">RSU fixa + parâmetros diretos</text>
+    <text class="body" x="510" y="192"><tspan font-weight="700" fill="#115e59">Acesso:</tspan> Todos na cobertura da mesma RSU enviam.</text>
+    <text class="body" x="510" y="209">RSU sem modelo entre encontros nem pesos próprios.</text>
+    <line x1="510" y1="223" x2="886" y2="223" stroke="#ccfbf1" stroke-width="1" />
+    <text class="body" x="510" y="243"><tspan font-weight="700" fill="#115e59">Direto:</tspan> envia parâmetros treináveis + nº amostras.</text>
+    <text class="body" x="510" y="260">RSU valida participantes e tensores.</text>
+    <text class="body" x="510" y="277">Sem referência comum, Delta Coding ou LHDQ.</text>
+  </g>
+
+
+  <path d="M 262 294 L 262 308 L 698 308 L 698 294" fill="none" stroke="#64748b" stroke-width="1.4" />
+  <line x1="480" y1="308" x2="480" y2="322" stroke="#64748b" stroke-width="1.4" marker-end="url(#arrow-slate)" />
+
+
+  <g id="step-03">
+    <rect x="56" y="322" width="848" height="76" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2" />
+    <rect x="76" y="337" width="28" height="20" rx="4" fill="#0f172a" />
+    <text class="badge-num" x="90" y="351" text-anchor="middle">03</text>
+    <text class="card-title" x="114" y="352">Transporte por TCP entre contêineres</text>
+    <text class="body" x="76" y="372">TC/NetEm pode impor banda, atraso, jitter e perda.</text>
+    <text class="body" x="76" y="388"><tspan font-weight="700" fill="#1e3a8a">V2V:</tspan> valida base e converte ternários em amplitudes (sem Huffman nem soma da base).   <tspan font-weight="700" fill="#115e59">V2I:</tspan> recebe tensores direto.</text>
+  </g>
+
+
+  <line x1="480" y1="398" x2="480" y2="420" stroke="#64748b" stroke-width="1.4" marker-end="url(#arrow-slate)" />
+
+
+  <g id="ota-zone">
+    <rect x="56" y="420" width="848" height="282" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2" />
+    <rect x="76" y="436" width="28" height="20" rx="4" fill="#0f172a" />
+    <text class="badge-num" x="90" y="450" text-anchor="middle">04</text>
+    <text class="card-title" x="114" y="451">Canal OTA simulado e controle adaptativo de potência</text>
+
+
+    <rect x="76" y="465" width="808" height="46" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" />
+    <text class="body" x="90" y="484"><tspan font-weight="700" fill="#0f172a">Estimativa e feixe:</tspan> COST-231 Hata (distância), Rayleigh e erro de CSI → SVD (padrão: 8 ant. carro / 16 RSU).</text>
+    <text class="body-sm" x="90" y="501">Normalização RMS por sinal; contribuição desejada proporcional às amostras de treino de cada veículo.</text>
+
+
+    <line x1="480" y1="511" x2="480" y2="524" stroke="#64748b" stroke-width="1.2" />
+    <rect x="240" y="524" width="480" height="26" rx="13" fill="#e2e8f0" />
+    <text x="480" y="541" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1e293b">Confiabilidade:  R = |ganho est. pós-feixe|²  /  variância do erro de CSI</text>
+
+
+    <path d="M 480 550 L 480 558 M 206 558 L 754 558" fill="none" stroke="#64748b" stroke-width="1.2" />
+    <line x1="206" y1="558" x2="206" y2="566" stroke="#64748b" stroke-width="1.2" marker-end="url(#arrow-slate)" />
+    <line x1="480" y1="558" x2="480" y2="566" stroke="#64748b" stroke-width="1.2" marker-end="url(#arrow-slate)" />
+    <line x1="754" y1="558" x2="754" y2="566" stroke="#64748b" stroke-width="1.2" marker-end="url(#arrow-slate)" />
+
+
+    <rect x="76" y="566" width="260" height="50" rx="6" fill="#f0fdfa" stroke="#99f6e4" stroke-width="1" />
+    <text x="206" y="586" text-anchor="middle" font-size="12" font-weight="700" fill="#0f766e">Alta = R ≥ 10</text>
+    <text class="body-sm" x="206" y="604" text-anchor="middle">Inversão convencional do ganho</text>
+
+
+    <rect x="350" y="566" width="260" height="50" rx="6" fill="#fffbeb" stroke="#fde68a" stroke-width="1" />
+    <text x="480" y="586" text-anchor="middle" font-size="12" font-weight="700" fill="#b45309">Média = 1 ≤ R &lt; 10</text>
+    <text class="body-sm" x="480" y="604" text-anchor="middle">Inversão regularizada (erro limita)</text>
+
+
+    <rect x="624" y="566" width="260" height="50" rx="6" fill="#fff1f2" stroke="#fecdd3" stroke-width="1" />
+    <text x="754" y="586" text-anchor="middle" font-size="12" font-weight="700" fill="#be123c">Baixa = R &lt; 1</text>
+    <text class="body-sm" x="754" y="604" text-anchor="middle">Regularizada + redução pelo fator R</text>
+
+
+    <path d="M 206 616 L 206 625 L 754 625 L 754 616 M 480 616 L 480 625" fill="none" stroke="#64748b" stroke-width="1.2" />
+    <line x1="480" y1="625" x2="480" y2="634" stroke="#64748b" stroke-width="1.2" marker-end="url(#arrow-slate)" />
+
+
+    <rect x="76" y="634" width="808" height="52" rx="6" fill="#ffffff" stroke="#cbd5e1" stroke-width="1" />
+    <rect x="90" y="650" width="28" height="20" rx="4" fill="#0f172a" />
+    <text class="badge-num" x="104" y="664" text-anchor="middle">05</text>
+    <text font-size="12.5" font-weight="700" fill="#0f172a" x="128" y="656">Superposição e agregação no ar</text>
+    <text class="body-sm" x="128" y="674">Máx. 23 dBm (≈200 mW). Soma no canal + ganho de recepção + ruído térmico (erro de CSI distorce). V2V: Δ; V2I: pesos.</text>
+  </g>
+
+
+  <path d="M 480 702 L 480 715 M 262 715 L 698 715" fill="none" stroke="#64748b" stroke-width="1.4" />
+  <line x1="262" y1="715" x2="262" y2="728" stroke="#64748b" stroke-width="1.4" marker-end="url(#arrow-slate)" />
+  <line x1="698" y1="715" x2="698" y2="728" stroke="#64748b" stroke-width="1.4" marker-end="url(#arrow-slate)" />
+
+
+  <g id="step-06-07-v2v">
+    <rect x="56" y="728" width="412" height="144" rx="8" fill="#f8fbff" stroke="#bfdbfe" stroke-width="1.2" />
+    <rect x="74" y="743" width="46" height="20" rx="4" fill="#0f172a" />
+    <text class="badge-num" x="97" y="757" text-anchor="middle">06–07</text>
+    <rect x="126" y="743" width="36" height="20" rx="4" fill="#dbeafe" />
+    <text class="badge-tag" x="144" y="757" text-anchor="middle" fill="#1d4ed8">V2V</text>
+    <text class="card-title" x="170" y="758" fill="#1e3a8a">Reconstrução e retorno LHDQ</text>
+    <text class="body" x="74" y="781"><tspan font-weight="700" fill="#1e3a8a">06:</tspan> OTA + Δ local ponderado; soma a base uma vez.</text>
+    <text class="mono" x="74" y="798" fill="#1e3a8a">W_agg = W_ref + Δ_agg</text>
+    <line x1="74" y1="810" x2="450" y2="810" stroke="#dbeafe" stroke-width="1" />
+    <text class="body" x="74" y="832"><tspan font-weight="700" fill="#1e3a8a">07:</tspan> Δ ternário + Huffman (fallback: estado direto).</text>
+    <text class="body" x="74" y="850">Agregador e pares aplicam a mesma base comum.</text>
+  </g>
+
+  <g id="step-06-07-v2i">
+    <rect x="492" y="728" width="412" height="144" rx="8" fill="#f7fdfa" stroke="#99f6e4" stroke-width="1.2" />
+    <rect x="510" y="743" width="46" height="20" rx="4" fill="#0f172a" />
+    <text class="badge-num" x="533" y="757" text-anchor="middle">06–07</text>
+    <rect x="562" y="743" width="36" height="20" rx="4" fill="#ccfbf1" />
+    <text class="badge-tag" x="580" y="757" text-anchor="middle" fill="#0f766e">V2I</text>
+    <text class="card-title" x="606" y="758" fill="#115e59">Resultado e retorno TCP</text>
+    <text class="body" x="510" y="781"><tspan font-weight="700" fill="#115e59">06:</tspan> Soma OTA ponderada já é a saída da RSU.</text>
+    <text class="body" x="510" y="798">Sem contribuição local nem referência a somar.</text>
+    <line x1="510" y1="810" x2="886" y2="810" stroke="#ccfbf1" stroke-width="1" />
+    <text class="body" x="510" y="832"><tspan font-weight="700" fill="#115e59">07:</tspan> Envia pesos; veículos confirmam APPLIED.</text>
+    <text class="body" x="510" y="850">RSU libera o encontro; modelos ficam atualizados.</text>
+  </g>
+
+
+  <path d="M 56 216 L 28 216 L 28 800 L 55 800" fill="none" stroke="#2563eb" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrow-blue)" />
+  <text class="edge-label" x="18" y="508" text-anchor="middle" fill="#1d4ed8" transform="rotate(-90 18 508)">V2V  •  Δ local do agregador não atravessa o canal</text>
+
+
+  <path d="M 262 872 L 262 886 L 698 886 L 698 872" fill="none" stroke="#64748b" stroke-width="1.4" />
+  <line x1="480" y1="886" x2="480" y2="900" stroke="#64748b" stroke-width="1.4" marker-end="url(#arrow-slate)" />
+
+
+  <g id="step-08">
+    <rect x="56" y="900" width="848" height="80" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2" />
+    <rect x="76" y="916" width="28" height="20" rx="4" fill="#0f172a" />
+    <text class="badge-num" x="90" y="930" text-anchor="middle">08</text>
+    <text class="card-title" x="114" y="931">Histórico, avaliação e próxima rodada</text>
+    <text class="body" x="76" y="952">Cache V2V (com deltas): até 150 MB por cliente (descarta o mais antigo e protege W₀).</text>
+    <text class="body" x="76" y="969">Avaliação opcional; orquestrador registra acurácia, tempo, bytes e OTA. Nova rodada: treino local → SUMO.</text>
+  </g>
+
+
+  <path d="M 904 940 L 932 940 L 932 67 L 905 67" fill="none" stroke="#64748b" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrow-slate)" />
+  <text class="edge-label" x="944" y="504" text-anchor="middle" fill="#475569" transform="rotate(90 944 504)">Próxima rodada</text>
+</svg>
