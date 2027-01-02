@@ -39,6 +39,7 @@ from utils.v2v_delta import select_base_encounter  # noqa: E402
 from v2v_fl.clip_config import configure_training, verify_clip_initialization  # noqa: E402
 from v2v_fl.cpu_threads import available_cpus, parse_threads, threads_per_client  # noqa: E402
 from v2v_fl.network.traffic_control import TrafficControl, add_network_arguments  # noqa: E402
+from v2v_fl.over_the_air.antennas import add_antenna_arguments, resolve_antennas  # noqa: E402
 from v2v_fl.over_the_air.power_control import add_power_arguments, power_options  # noqa: E402
 
 # ── Logging ───────────────────────────────────────────────────────────────────
@@ -528,6 +529,10 @@ def run_orchestrator(args: argparse.Namespace) -> None:
     # Cada execução preserva os resultados e sinais das anteriores.
     delta_coding = getattr(args, "delta_coding", False)
     args.delta_scheme = "ternary_ota_lhdq" if delta_coding else None
+    args.rx_antennas = resolve_antennas(
+        args.vehicle_antennas, args.antennas_by_id, {str(i): 8 for i in range(args.total_clients)}
+    )
+    log.info("Antenas de recepção por veículo: %s", args.rx_antennas)
     args.cpu_available = available_cpus()
     args.cpu_threads_per_client = threads_per_client(
         args.cpu_threads, args.total_clients, args.cpu_available
@@ -752,6 +757,7 @@ def run_orchestrator(args: argparse.Namespace) -> None:
                     # Montar dados do encontro com ETC e Posições para os clientes usarem
                     encounter_data = {
                         "ota_control": ota_control,
+                        "rx_antennas": {str(i): args.rx_antennas[str(i)] for i in c_indices},
                         "encounter_id": encounter_count,
                         "run_id": run_id,
                         "type": "v2v",
@@ -1073,6 +1079,7 @@ def main():
     parser.add_argument("--batch-size", type=int, help="Lote por veículo (CNN 32, CLIP 16).")
     parser.add_argument("--training-timeout", type=int, default=300, help="Segundos por época.")
     add_network_arguments(parser, "v2v")
+    add_antenna_arguments(parser, "vehicle")
     add_power_arguments(parser)
     args = parser.parse_args()
     if not math.isfinite(args.exchange_timeout) or args.exchange_timeout <= 0:

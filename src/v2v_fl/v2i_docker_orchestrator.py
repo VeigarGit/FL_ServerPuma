@@ -61,6 +61,7 @@ from utils.model_utils import (  # noqa: E402
 from v2v_fl.clip_config import configure_training, verify_clip_initialization  # noqa: E402
 from v2v_fl.cpu_threads import available_cpus, parse_threads, threads_per_client  # noqa: E402
 from v2v_fl.network.traffic_control import TrafficControl, add_network_arguments  # noqa: E402
+from v2v_fl.over_the_air.antennas import add_antenna_arguments, resolve_antennas  # noqa: E402
 from v2v_fl.over_the_air.ota_aggregation import (  # noqa: E402
     DEFAULT_OTA_BANDWIDTH_HZ,
     DEFAULT_OTA_EPSILON,
@@ -515,6 +516,13 @@ def run_orchestrator(args: argparse.Namespace) -> None:
     with open(rsu_config_path) as f:
         rsu_data = json.load(f)
     rsus = rsu_data["rsus"]
+    args.rx_antennas = resolve_antennas(
+        args.rsu_antennas,
+        args.antennas_by_id,
+        {rsu["id"]: rsu.get("n_antennas", 16) for rsu in rsus},
+    )
+    for rsu in rsus:
+        rsu["n_antennas"] = args.rx_antennas[rsu["id"]]
     log.info("Carregadas %d RSUs do arquivo %s", len(rsus), rsu_config_path.name)
 
     # Validar configuração do SUMO
@@ -577,6 +585,9 @@ def run_orchestrator(args: argparse.Namespace) -> None:
     configure_training(args, PROJECT_ROOT)
     network = TrafficControl(args, "v2i")
     run_id, run_dir, encounters_dir = prepare_run(PROJECT_ROOT, "v2i", args)
+    # O servidor lê a mesma configuração efetiva, sem modificar o mapa de origem.
+    rsu_config_path = run_dir / "rsu_config.json"
+    write_json_atomic(rsu_data, rsu_config_path)
     log.info("Resultados desta execução: %s", run_dir)
 
     # ── PASSO 2: Gerar Docker Compose e iniciar containers ───────────────
@@ -1106,6 +1117,7 @@ def main():
         help="Threads por veículo no treino e na avaliação pré-encontro (auto ou inteiro positivo).",
     )
     add_network_arguments(parser, "v2i")
+    add_antenna_arguments(parser, "rsu")
     add_power_arguments(parser)
     args = parser.parse_args()
     if not 0 <= args.ota_epsilon < 1:

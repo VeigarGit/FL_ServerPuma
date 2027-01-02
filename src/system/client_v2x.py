@@ -801,7 +801,9 @@ def _handle_v2v_encounter(
                     {
                         "x": positions[aggregator_id][0],
                         "y": positions[aggregator_id][1],
-                        "n_antennas": 8,
+                        "n_antennas": encounter_data.get("rx_antennas", {}).get(
+                            str(aggregator_id), 8
+                        ),
                     },
                     train_samples=train_samples,
                     local_client_id=aggregator_id,
