@@ -1,4 +1,4 @@
-"""Gera os três PDFs por encontro para as execuções V2V e V2I indicadas."""
+"""Gera os PDFs de encontros e potência para as execuções V2V e V2I indicadas."""
 
 import argparse
 import hashlib
@@ -102,29 +102,34 @@ def render(chart, runs, args):
             ax.grid(True, ls="--", alpha=0.4, axis="y")
         ax.set_axisbelow(True)
         fig.tight_layout()
-        provenance = {
-            "metric": metric,
-            "definition": ylabel,
-            "sources": [
-                {k: run[k] for k in ("mode", "run_id", "seed", "events_sha256")} for run in runs
-            ],
-        }
-        path = args.output_dir / chart.FILENAME
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(
-            path,
-            dpi=150,
-            bbox_inches="tight",
-            metadata={
-                "Title": ylabel,
-                "Subject": json.dumps(provenance, ensure_ascii=True),
-                "CreationDate": None,
-                "ModDate": None,
-            },
-        )
-        print(path)
+        save_pdf(fig, args, runs, chart.FILENAME, metric, ylabel)
     finally:
         plt.close(fig)
+
+
+def save_pdf(fig, args, runs, filename, metric, ylabel):
+    """Salva o PDF com os identificadores e hashes das execuções utilizadas."""
+    provenance = {
+        "metric": metric,
+        "definition": ylabel,
+        "sources": [
+            {k: run[k] for k in ("mode", "run_id", "seed", "events_sha256")} for run in runs
+        ],
+    }
+    path = args.output_dir / filename
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(
+        path,
+        dpi=150,
+        bbox_inches="tight",
+        metadata={
+            "Title": ylabel,
+            "Subject": json.dumps(provenance, ensure_ascii=True),
+            "CreationDate": None,
+            "ModDate": None,
+        },
+    )
+    print(path)
 
 
 def main(*charts):
@@ -143,17 +148,26 @@ def main(*charts):
     try:
         runs = load_encounter_runs(args.run_dir)
         for chart in charts:
-            render(chart, runs, args)
+            if hasattr(chart, "render_all"):
+                chart.render_all(runs, args, save_pdf, standalone=len(charts) == 1)
+            else:
+                render(chart, runs, args)
     except (OSError, ValueError, KeyError) as exc:
         parser.exit(1, f"Erro ao gerar gráficos: {exc}\n")
 
 
 if __name__ == "__main__":
     if __package__:
-        from . import plot_v2x_accuracy, plot_v2x_data_transfer, plot_v2x_exchange_time
+        from . import (
+            plot_potencia,
+            plot_v2x_accuracy,
+            plot_v2x_data_transfer,
+            plot_v2x_exchange_time,
+        )
     else:
+        import plot_potencia
         import plot_v2x_accuracy
         import plot_v2x_data_transfer
         import plot_v2x_exchange_time
 
-    main(plot_v2x_accuracy, plot_v2x_data_transfer, plot_v2x_exchange_time)
+    main(plot_v2x_accuracy, plot_v2x_data_transfer, plot_v2x_exchange_time, plot_potencia)
